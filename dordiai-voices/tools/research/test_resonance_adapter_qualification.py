@@ -435,5 +435,179 @@ class PCMObservationContracts(unittest.TestCase):
         self.assertEqual(q.classify(native_failure), "RENDERER_ROUTE")
 
 
+
+class WorkerDiagnosticContracts(unittest.TestCase):
+    def _process(self, *, settled=True, code=1):
+        from types import SimpleNamespace
+        return SimpleNamespace(_carr_family_quiescent=settled, returncode=code, poll=lambda: code)
+
+    def test_bounded_settled_tail_keeps_only_fixed_fields_and_restores_offset(self):
+        private = b"PRIVATE voice, path and credential marker\n"
+        suffix = (b'  File "D:\\PRIVATE\\dordiai_worker.py", line 185, in reviewed_popen\n'
+                  b"PermissionError: The reviewed voice worker denied an undeclared native child operation.\n")
+        payload = private * 1000 + suffix
+        with tempfile.TemporaryFile("w+b") as stream:
+            stream.write(payload)
+            stream.seek(7)
+            value = q.worker_diagnostic(self._process(), stream, "synthesis", "EXITED", 1)
+            self.assertEqual(stream.tell(), 7)
+        self.assertEqual(value["status"], "OBSERVED")
+        self.assertEqual(value["stderr_bytes"], len(payload))
+        self.assertEqual(value["tail_bytes"], q.DIAGNOSTIC_TAIL_BYTES)
+        self.assertEqual(value["tail_sha256"], hashlib.sha256(payload[-q.DIAGNOSTIC_TAIL_BYTES:]).hexdigest())
+        self.assertEqual(value["terminal_exception"], "PermissionError")
+        self.assertEqual(value["reason"], "NATIVE_CHILD_DENIED")
+        self.assertEqual(value["locations"], [dict(file="dordiai_worker.py", line=185)])
+        self.assertNotIn("PRIVATE", json.dumps(value))
+        self.assertEqual(q.validate_worker_diagnostic(value), value)
+
+    def test_unsettled_family_never_reads_even_an_admitted_spool(self):
+        class Unreadable:
+            def fileno(self):
+                raise AssertionError("The live shared stream must not be inspected")
+        value = q.worker_diagnostic(self._process(settled=False, code=None), Unreadable(),
+                                    "synthesis", "RUNNING", None)
+        self.assertEqual(value["status"], "UNSETTLED")
+        self.assertIsNone(value["stderr_bytes"])
+        self.assertEqual(value["terminal_exception"], "UNOBSERVED")
+
+    def test_unavailable_spool_is_explicit_without_leaking_the_read_error(self):
+        with tempfile.TemporaryFile("w+b") as stream:
+            stream.write(b"PRIVATE diagnostic")
+        value = q.worker_diagnostic(self._process(), stream, "discovery", "EXITED", 1)
+        self.assertEqual(value["status"], "UNAVAILABLE")
+        self.assertIsNone(value["tail_sha256"])
+        self.assertNotIn("PRIVATE", json.dumps(value))
+
+    def test_exception_module_and_winerror_fields_are_closed_enumerations(self):
+        cases = [
+            (b"ModuleNotFoundError: No module named 'onnxruntime.backend'\n",
+             "ModuleNotFoundError", "onnxruntime", None),
+            (b"ModuleNotFoundError: No module named 'PRIVATE_voice_identity'\n",
+             "ModuleNotFoundError", "UNRECOGNIZED", None),
+            (b"OSError: [WinError 126] PRIVATE file path and message\n",
+             "OSError", "NOT_FOUND_IN_TAIL", 126),
+            (b"PRIVATE_Exception: PRIVATE message\n", "NOT_FOUND_IN_TAIL", "NOT_FOUND_IN_TAIL", None),
+        ]
+        for payload, exception, module, winerror in cases:
+            with self.subTest(exception=exception, module=module), tempfile.TemporaryFile("w+b") as stream:
+                stream.write(payload)
+                value = q.worker_diagnostic(self._process(), stream, "synthesis", "EXITED", 1)
+                self.assertEqual(value["terminal_exception"], exception)
+                self.assertEqual(value["missing_module_root"], module)
+                self.assertEqual(value["winerror"], winerror)
+                self.assertNotIn("PRIVATE", json.dumps(value))
+
+    def test_diagnostic_schema_refuses_arbitrary_text_types_and_unbounded_rows(self):
+        with tempfile.TemporaryFile("w+b") as stream:
+            value = q.worker_diagnostic(self._process(), stream, "synthesis", "EXITED", 1)
+        changes = [
+            {"message": "PRIVATE text"}, {"phase": "PRIVATE path"}, {"status": "PASS"},
+            {"before_stop_exit": True}, {"after_stop_exit": False}, {"stderr_bytes": True},
+            {"tail_bytes": q.DIAGNOSTIC_TAIL_BYTES + 1}, {"tail_sha256": "PRIVATE text"},
+            {"terminal_exception": "PRIVATE_Exception"}, {"missing_module_root": "PRIVATE"},
+            {"winerror": True}, {"reason": "PRIVATE message"},
+            {"locations": [dict(file="PRIVATE.py", line=1)]},
+            {"locations": [dict(file="dordiai_worker.py", line=True)]},
+            {"before_stop_state": "RUNNING"},
+        ]
+        for change in changes:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                q.validate_worker_diagnostic(dict(value, **change))
+        result = q.initial_result("a" * 40)
+        result["worker_diagnostics"] = [value] * 33
+        with self.assertRaises(ValueError):
+            q.validate_public_result(result)
+
+    def test_observer_delegates_exact_calls_and_reads_only_after_owned_stop(self):
+        from types import SimpleNamespace
+        process = self._process(settled=False, code=None)
+        events, processes = [], []
+        result = q.initial_result("a" * 40)
+        result["phase"] = "synthesis"
+        returned = object()
+        def original_start(*args, **kwargs):
+            events.append(("start", args, kwargs))
+            return process
+        def original_stop(item):
+            events.append(("stop", item))
+            item.returncode = 1
+            item._carr_family_quiescent = True
+            return returned
+        module = SimpleNamespace(start_owned_process=original_start, _stop=original_stop)
+        with tempfile.TemporaryFile("w+b") as actual:
+            actual.write(b"RuntimeError: PRIVATE runtime detail\n")
+            class Guarded:
+                def fileno(self):
+                    return actual.fileno()
+                def tell(self):
+                    return actual.tell()
+                def seek(self, position):
+                    return actual.seek(position)
+                def read(self, amount):
+                    self_outer.assertTrue(process._carr_family_quiescent)
+                    self_outer.assertEqual(events[-1], ("stop", process))
+                    return actual.read(amount)
+            self_outer = self
+            stream = Guarded()
+            restore = q.install_worker_observer(module, result, processes)
+            try:
+                argv = ["public-fixture.exe", "public-argument"]
+                self.assertIs(module.start_owned_process(argv, stderr=stream, cwd="public-cwd"), process)
+                self.assertEqual(events[0], ("start", (argv,), dict(stderr=stream, cwd="public-cwd")))
+                self.assertIs(module._stop(process), returned)
+                self.assertIs(module._stop(process), returned)
+                foreign = self._process(settled=False, code=None)
+                foreign.poll = lambda: (_ for _ in ()).throw(AssertionError("Unregistered process inspected"))
+                self.assertIs(module._stop(foreign), returned)
+            finally:
+                restore()
+        self.assertIs(module.start_owned_process, original_start)
+        self.assertIs(module._stop, original_stop)
+        self.assertEqual(processes, [process])
+        self.assertEqual(len(result["worker_diagnostics"]), 1)
+        row = result["worker_diagnostics"][0]
+        self.assertEqual(row["before_stop_state"], "RUNNING")
+        self.assertIsNone(row["before_stop_exit"])
+        self.assertEqual(row["after_stop_exit"], 1)
+        self.assertEqual(row["status"], "OBSERVED")
+        self.assertNotIn("PRIVATE", json.dumps(row))
+
+    def test_failed_original_cleanup_is_preserved_and_live_spool_stays_unread(self):
+        from types import SimpleNamespace
+        process = self._process(settled=False, code=None)
+        failure = RuntimeError("PRIVATE original cleanup failure")
+        calls, processes = [], []
+        result = q.initial_result("a" * 40)
+        result["phase"] = "synthesis"
+        class Unreadable:
+            def fileno(self):
+                raise AssertionError("The live spool was inspected")
+        def original_start(*args, **kwargs):
+            return process
+        def original_stop(item):
+            calls.append(item)
+            raise failure
+        module = SimpleNamespace(start_owned_process=original_start, _stop=original_stop)
+        restore = q.install_worker_observer(module, result, processes)
+        try:
+            module.start_owned_process(["public-fixture.exe"], stderr=Unreadable())
+            with self.assertRaises(RuntimeError) as caught:
+                module._stop(process)
+            self.assertIs(caught.exception, failure)
+        finally:
+            restore()
+        self.assertEqual(calls, [process])
+        self.assertIs(module._stop, original_stop)
+        self.assertEqual(result["worker_diagnostics"][0]["status"], "UNSETTLED")
+        self.assertNotIn("PRIVATE", json.dumps(result["worker_diagnostics"]))
+
+    def test_stream_failures_have_fixed_distinct_codes_without_runtime_details(self):
+        self.assertEqual(q.classify(RuntimeError("dordiai-voices closed its response stream.")),
+                         "WORKER_STREAM_CLOSED")
+        self.assertEqual(q.classify(RuntimeError("dordiai-voices response stream failed.")),
+                         "WORKER_STREAM_FAILED")
+        self.assertEqual(q.classify(RuntimeError("PRIVATE runtime detail")), "RUNTIME")
+
 if __name__ == "__main__":
     unittest.main()

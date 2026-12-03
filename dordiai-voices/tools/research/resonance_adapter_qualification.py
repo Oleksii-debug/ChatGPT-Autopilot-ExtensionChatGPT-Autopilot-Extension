@@ -46,9 +46,12 @@ MAX_TEXT = 65536
 PHASES = {"startup", "acquisition", "extraction", "installed_identity", "registration",
           "discovery", "synthesis", "cancellation", "recovery", "final_identity", "network_control", "complete"}
 ERRORS = {"NONE", "ADMISSION", "RUNTIME", "TIMEOUT", "CANCELLED", "PROCESS_EXIT",
-          "RENDERER_PROFILE", "RENDERER_ROUTE", "RENDERER_SPEAKER", "INTERNAL"}
+          "RENDERER_PROFILE", "RENDERER_ROUTE", "RENDERER_SPEAKER", "INTERNAL",
+          "WORKER_STREAM_CLOSED", "WORKER_STREAM_FAILED"}
 STATES = {"RUNNING", "PASS", "FAIL"}
 REASONS = {
+    "dordiai-voices closed its response stream.": "WORKER_STREAM_CLOSED",
+    "dordiai-voices response stream failed.": "WORKER_STREAM_FAILED",
     "dordiai-voices returned an unbound or different voice profile.": "RENDERER_PROFILE",
     "dordiai-voices changed the selected renderer or fell back to another route.": "RENDERER_ROUTE",
     "The selected native voice route did not produce this audio; fallback output was not accepted.": "RENDERER_ROUTE",
@@ -125,7 +128,7 @@ def initial_result(workflow):
                 input_release_id=RELEASE, input_asset_id=ASSET, input_sha256=ASSET_SHA256,
                 status="RUNNING", phase="startup", error="NONE", locations=[],
                 **{name: 0 for name in COUNTS}, **{name: False for name in FLAGS},
-                pcm_observer="verified-installed-prewrite-trace/1",
+                pcm_observer="verified-installed-prewrite-trace/1", worker_diagnostics=[],
                 manual_nvda="NOT_RUN", physical_audio="NOT_RUN", pronunciation="NOT_RUN",
                 full_catalogue="NOT_RUN", redistribution="NOT_AUTHORIZED")
 
@@ -144,6 +147,10 @@ def validate_public_result(value):
             require(value[key] in PHASES)
         elif key == "error":
             require(value[key] in ERRORS)
+        elif key == "worker_diagnostics":
+            require(type(value[key]) is list and len(value[key]) <= 32)
+            for row in value[key]:
+                validate_worker_diagnostic(row)
         elif key == "locations":
             require(type(value[key]) is list and len(value[key]) <= 8)
             for row in value[key]:
@@ -485,6 +492,167 @@ def native_processes_absent(work):
     require(len(result.stdout) <= 100 and result.stdout.strip() == b"0")
 
 
+
+# Diagnostics observe only registered owned spools after family settlement.
+# No raw text, path, command, profile or imported exception message is emitted.
+DIAGNOSTIC_TAIL_BYTES = 16 * 1024
+DIAGNOSTIC_EXCEPTIONS = frozenset((
+    "AssertionError", "AttributeError", "EOFError", "FileNotFoundError",
+    "ImportError", "IndexError", "KeyError", "MemoryError", "ModuleNotFoundError",
+    "NameError", "OSError", "PermissionError", "RuntimeError", "SyntaxError",
+    "SystemExit", "TimeoutError", "TypeError", "UnicodeError", "ValueError",
+))
+DIAGNOSTIC_MODULES = frozenset((
+    "__future__", "_ctypes", "_hashlib", "_sha2", "argparse", "base64", "ctypes",
+    "hashlib", "json", "msvcrt", "numpy", "onnxruntime", "pathlib", "pkgutil",
+    "runpy", "subprocess", "windows_runtime", "session_control", "voice_policy",
+    "error_diagnostics", "ukrainian_voices", "converted_voices", "speech_text",
+    "ukrainian_stress", "voice_assets",
+))
+DIAGNOSTIC_REASONS = {
+    "The reviewed voice worker denied an undeclared native child operation.": "NATIVE_CHILD_DENIED",
+    "Native child paths must be absolute and local.": "NATIVE_PATH_REFUSED",
+    "Linked native child paths are unavailable.": "NATIVE_PATH_REFUSED",
+    "Invalid native child asset type.": "NATIVE_PATH_REFUSED",
+    "The native child paths do not belong to this reviewed worker.": "NATIVE_LAYOUT_REFUSED",
+    "The native child asset differs from its reviewed snapshot.": "NATIVE_ASSET_CHANGED",
+    "The native child asset size changed.": "NATIVE_ASSET_CHANGED",
+    "The native child asset changed before reading.": "NATIVE_ASSET_CHANGED",
+    "The native child asset changed during reading.": "NATIVE_ASSET_CHANGED",
+    "The native child asset exceeded its snapshot.": "NATIVE_ASSET_CHANGED",
+    "Unsupported native child admission.": "NATIVE_ADMISSION_REFUSED",
+    "Invalid native child asset snapshot.": "NATIVE_ADMISSION_REFUSED",
+}
+DIAGNOSTIC_FILES = frozenset(("dordiai_worker.py", "dordiai_discovery.py"))
+
+
+def _native_exit(value):
+    return value if type(value) is int and -(2**31) <= value <= 2**32 - 1 else None
+
+
+def validate_worker_diagnostic(value):
+    keys = {"phase", "status", "family_settled", "before_stop_state", "before_stop_exit",
+            "after_stop_exit", "stderr_bytes", "tail_bytes", "tail_sha256",
+            "terminal_exception", "missing_module_root", "winerror", "reason", "locations"}
+    require(type(value) is dict and set(value) == keys)
+    require(value["phase"] in PHASES and value["status"] in {"OBSERVED", "UNSETTLED", "UNAVAILABLE"})
+    require(type(value["family_settled"]) is bool)
+    require(value["before_stop_state"] in {"RUNNING", "EXITED", "UNAVAILABLE"})
+    for key in ("before_stop_exit", "after_stop_exit"):
+        require(value[key] is None or _native_exit(value[key]) is not None)
+    require((value["before_stop_state"] == "EXITED") == (value["before_stop_exit"] is not None))
+    for key, maximum in (("stderr_bytes", 10**10), ("tail_bytes", DIAGNOSTIC_TAIL_BYTES)):
+        require(value[key] is None or type(value[key]) is int and 0 <= value[key] <= maximum)
+    require(value["tail_sha256"] is None or type(value["tail_sha256"]) is str
+            and re.fullmatch("[0-9a-f]{64}", value["tail_sha256"]) is not None)
+    require(value["terminal_exception"] in DIAGNOSTIC_EXCEPTIONS | {"UNOBSERVED", "NOT_FOUND_IN_TAIL"})
+    require(value["missing_module_root"] in DIAGNOSTIC_MODULES | {"UNOBSERVED", "NOT_FOUND_IN_TAIL", "UNRECOGNIZED"})
+    require(value["winerror"] is None or type(value["winerror"]) is int and 0 <= value["winerror"] <= 2**32 - 1)
+    require(value["reason"] in set(DIAGNOSTIC_REASONS.values()) | {"UNOBSERVED", "UNCLASSIFIED"})
+    require(type(value["locations"]) is list and len(value["locations"]) <= 8)
+    for row in value["locations"]:
+        require(type(row) is dict and set(row) == {"file", "line"}
+                and row["file"] in DIAGNOSTIC_FILES and type(row["line"]) is int and 0 < row["line"] < 100000)
+    if value["status"] == "OBSERVED":
+        require(value["family_settled"] and value["after_stop_exit"] is not None
+                and type(value["stderr_bytes"]) is int
+                and value["tail_bytes"] == min(value["stderr_bytes"], DIAGNOSTIC_TAIL_BYTES)
+                and type(value["tail_sha256"]) is str)
+    else:
+        require(all(value[key] is None for key in ("stderr_bytes", "tail_bytes", "tail_sha256", "winerror"))
+                and value["terminal_exception"] == value["missing_module_root"] == value["reason"] == "UNOBSERVED"
+                and value["locations"] == [])
+    return value
+
+
+def worker_diagnostic(process, stream, phase_name, before_state, before_exit):
+    settled = getattr(process, "_carr_family_quiescent", False) is True
+    value = dict(phase=phase_name, status="UNAVAILABLE" if settled else "UNSETTLED",
+                 family_settled=settled, before_stop_state=before_state, before_stop_exit=before_exit,
+                 after_stop_exit=_native_exit(getattr(process, "returncode", None)),
+                 stderr_bytes=None, tail_bytes=None, tail_sha256=None, terminal_exception="UNOBSERVED",
+                 missing_module_root="UNOBSERVED", winerror=None, reason="UNOBSERVED", locations=[])
+    if not settled or value["after_stop_exit"] is None:
+        return validate_worker_diagnostic(value)
+    try:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and 0 <= info.st_size <= 10**10)
+        position = stream.tell()
+        try:
+            stream.seek(max(0, info.st_size - DIAGNOSTIC_TAIL_BYTES))
+            tail = stream.read(DIAGNOSTIC_TAIL_BYTES)
+        finally:
+            stream.seek(position)
+        require(type(tail) is bytes and len(tail) == min(info.st_size, DIAGNOSTIC_TAIL_BYTES)
+                and os.fstat(stream.fileno()).st_size == info.st_size)
+        text = tail.decode("utf-8", errors="replace")
+        observed = dict(value, status="OBSERVED", stderr_bytes=info.st_size, tail_bytes=len(tail),
+                        tail_sha256=hashlib.sha256(tail).hexdigest(), terminal_exception="NOT_FOUND_IN_TAIL",
+                        missing_module_root="NOT_FOUND_IN_TAIL", reason="UNCLASSIFIED")
+        for line in text.splitlines():
+            stripped = line.strip()
+            kind, separator, message = stripped.partition(":")
+            if kind in DIAGNOSTIC_EXCEPTIONS and (separator or stripped == kind):
+                observed["terminal_exception"] = kind
+                if message.strip() in DIAGNOSTIC_REASONS:
+                    observed["reason"] = DIAGNOSTIC_REASONS[message.strip()]
+            missing = re.fullmatch(r"ModuleNotFoundError: No module named '([A-Za-z_][A-Za-z0-9_.]*)'", stripped)
+            if missing:
+                root = missing[1].partition(".")[0]
+                observed["missing_module_root"] = root if root in DIAGNOSTIC_MODULES else "UNRECOGNIZED"
+            winerror = re.search(r"\[WinError ([0-9]{1,10})\]", stripped)
+            if winerror and int(winerror[1]) <= 2**32 - 1:
+                observed["winerror"] = int(winerror[1])
+            location = re.fullmatch(r'File "([^"\r\n]+)", line ([0-9]{1,5}), in [A-Za-z0-9_<>]+', stripped)
+            if location:
+                name = location[1].replace("\\", "/").rsplit("/", 1)[-1]
+                if name in DIAGNOSTIC_FILES and 0 < int(location[2]) < 100000:
+                    observed["locations"].append(dict(file=name, line=int(location[2])))
+        observed["locations"] = observed["locations"][-8:]
+        return validate_worker_diagnostic(observed)
+    except Exception:
+        # Diagnostic failure does not replace the original synthesis/cleanup verdict.
+        return validate_worker_diagnostic(value)
+
+
+def install_worker_observer(module, result, processes):
+    original_start, original_stop = module.start_owned_process, module._stop
+    registrations, recorded = [], set()
+    def start(*args, **kwargs):
+        process = original_start(*args, **kwargs)
+        try:
+            processes.append(process)
+            registrations.append((process, kwargs.get("stderr"), result["phase"]))
+        except BaseException:
+            original_stop(process)
+            raise
+        return process
+    def stop(process):
+        registration = next((row for row in registrations if row[0] is process), None)
+        observe = registration is not None and id(process) not in recorded
+        before_state, before_exit = "UNAVAILABLE", None
+        if observe:
+            try:
+                code = process.poll()
+                before_exit = _native_exit(code)
+                before_state = "RUNNING" if code is None else "EXITED" if before_exit is not None else "UNAVAILABLE"
+            except Exception:
+                pass
+        try:
+            return original_stop(process)
+        finally:
+            if observe:
+                recorded.add(id(process))
+                result["worker_diagnostics"].append(worker_diagnostic(
+                    process, registration[1], registration[2], before_state, before_exit))
+    def restore():
+        module.start_owned_process = original_start
+        module._stop = original_stop
+    module.start_owned_process = start
+    module._stop = stop
+    return restore
+
+
 def selected_renderer(row, request):
     """Retain the original qualification's independent route/profile predicate."""
     if request.get("mode") != "reference":
@@ -573,12 +741,7 @@ def qualify(owner, product, work):
         from carr_library.audio.capture_process import stop_owned_process
         from carr_library.audio.model_manifest import LocalModelManifest
         from carr_library.runtime_settings import EngineProfileStore, configured_voice_registry
-        original_start = engines.start_owned_process
         observed = dict(cancel=False, cancel_at=None, chunks=0)
-        def start(*args, **kwargs):
-            process = original_start(*args, **kwargs)
-            processes.append(process)
-            return process
         def renderer(row, request, raw):
             selected_renderer(row, request)
             require(type(raw) is bytes and bool(raw) and len(raw) % 2 == 0)
@@ -587,10 +750,10 @@ def qualify(owner, product, work):
             if observed["cancel"]:
                 observed["cancel_at"] = time.monotonic()
                 observed["cancel"] = False
-        engines.start_owned_process = start
-        hooks = engines, original_start, None
+        restore_workers = install_worker_observer(engines, result, processes)
+        hooks = restore_workers, None
         restore_trace = install_pcm_observer(engines.DordiaiVoicesEngine._stream, renderer)
-        hooks = engines, original_start, restore_trace
+        hooks = restore_workers, restore_trace
         manifest = LocalModelManifest.load(private / MANIFEST_NAME, engine="dordiai-voices",
                                             expected_sha256=admission["manifest_sha256"])
         manifest.verify(require_complete=True, require_unlinked=True)
@@ -678,20 +841,22 @@ def qualify(owner, product, work):
         return 1
     finally:
         if hooks is not None:
-            module, original_start, restore_trace = hooks
+            restore_workers, restore_trace = hooks
             try:
                 if restore_trace is not None:
                     restore_trace()
             finally:
-                module.start_owned_process = original_start
                 try:
-                    for process in processes:
-                        stop_owned_process(process)
-                except BaseException as error:
-                    result.update(status="FAIL", owned_processes_settled=False, error=classify(error),
-                                  locations=public_locations(error))
-                    save_result(work, result)
-                    raise
+                    restore_workers()
+                finally:
+                    try:
+                        for process in processes:
+                            stop_owned_process(process)
+                    except BaseException as error:
+                        result.update(status="FAIL", owned_processes_settled=False, error=classify(error),
+                                      locations=public_locations(error))
+                        save_result(work, result)
+                        raise
         sys.pycache_prefix, sys.dont_write_bytecode = previous_cache
 
 
