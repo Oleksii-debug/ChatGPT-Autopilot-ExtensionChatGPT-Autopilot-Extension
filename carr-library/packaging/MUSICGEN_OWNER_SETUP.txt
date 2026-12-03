@@ -1,0 +1,99 @@
+RESONANCE — MUSICGEN ДЛЯ WINDOWS x64
+Приватний комплект власника. Особисте некомерційне використання.
+
+1. Розпакуйте весь ZIP в окрему звичайну локальну папку.
+   Не запускайте SetupMusicGen.cmd із вікна архіватора.
+   Не розміщуйте цей комплект або готовий рушій усередині бібліотеки
+   документів чи папки основної програми Resonance.
+
+2. Запустіть SetupMusicGen.cmd. Він покаже нову папку встановлення,
+   точні умови використання і розмір шести файлів моделі.
+   Для згоди введіть YES. Enter без YES скасовує дію.
+   Компілятор, MSVC, ручне встановлення Python, Torch або PyAV не потрібні.
+
+3. Дочекайтеся перевірки. Готове середовище Python 3.11.9 і його
+   залежності копіюються окремо; основна програма та її NumPy не змінюються.
+   Завантажуються лише шість фіксованих файлів MusicGen Small і T5:
+   1 970 674 405 байтів. Кожен файл перевіряється за розміром і SHA-256.
+   Потрібне місце для самого комплекту та приблизно ще 5 ГБ для
+   нового встановлення і запасу. Програма перевірить фактичний обсяг.
+
+4. Скопіюйте надрукований шлях до local-model.json.
+   У Resonance відкрийте «Інструменти» → «Профілі локальних рушіїв».
+   Виберіть цей маніфест, дочекайтеся перевірки всіх файлів і збережіть
+   реєстрацію під зрозумілою назвою. Встановлення саме не додає профіль.
+
+5. Якщо аудіоінструменти ще не налаштовано, запустіть SetupLocalAudio.cmd
+   з комплекту основної програми. В аудіостудії відкрийте «Виробництво»,
+   виберіть дію для вибору виконуваного файлу FFmpeg та вкажіть шлях,
+   надрукований SetupLocalAudio. FFprobe залишається поруч із FFmpeg.
+
+6. Для першої перевірки створення музики виберіть MusicGen, підготовлений
+   local-model.json і тривалість 2 секунди. Генерація на CPU може тривати
+   кілька хвилин. Введіть власний опис інструментальної музики.
+   Для сцени використовуйте посилання profiles/<ідентифікатор>.json,
+   показане для вашого збереженого профілю; не копіюйте чужий ідентифікатор.
+
+7. Зберігайте всю папку готового рушія разом. Якщо перенесли її, виберіть
+   старий профіль у «Профілях локальних рушіїв» та дію
+   «Знайти перенесений музичний рушій». Виберіть той самий local-model.json
+   за новим шляхом. Ідентифікатор, назва, стан увімкнення і посилання
+   збережених сцен залишаться. Змінені або неповні файли не приймаються.
+
+Додаткові команди
+
+Лише план, без змін або мережі:
+  SetupMusicGen.cmd --ui-language uk
+
+Підготовка до явно вибраної НОВОЇ папки після прийняття умов:
+  SetupMusicGen.cmd --download --accept-personal-noncommercial --output "D:\ResonanceModels\MusicGen"
+
+Наявні точні файли замість завантаження (їхній старий каталог не змінюється):
+  SetupMusicGen.cmd --model-source "D:\ExistingMusicGen" --accept-personal-noncommercial --output "D:\ResonanceModels\MusicGen"
+
+Джерело для --model-source має містити два контрольні файли у корені
+та точний кеш hf-cache/hub/models--t5-base/snapshots/<ревізія>/ з чотирма
+файлами T5, як у попередньому перевіреному встановленні.
+
+Модель MusicGen Small: CC-BY-NC-4.0; лише особисте некомерційне використання.
+Оригінальні повідомлення, метадані компонентів, використані джерела й
+ідентичності кваліфікації збережено в runtime, notices і sources.
+Цей приватний комплект не є дозволом на публічне розповсюдження.
+Код і файли моделей перевіряються до використання. Створення маніфесту
+саме по собі не означає, що генерацію вже виконано або якість прослухано.
+
+-----------------------------------------------------------------------
+RESONANCE — MUSICGEN FOR WINDOWS x64
+Private owner kit. Personal noncommercial use.
+
+Extract the complete ZIP into an ordinary local directory outside your
+Resonance installation and research libraries. Run SetupMusicGen.cmd,
+review the plan and type YES. A blank response cancels. No compiler,
+MSVC, manual Python installation or dependency assembly is required.
+
+For English interactive instructions:
+  SetupMusicGen.cmd --interactive --ui-language en
+
+The prepared Python3.11.9 runtime stays separate from CORE Python/NumPy.
+Setup acquires exactly six pinned MusicGen Small/T5 files
+(1,970,674,405 bytes), or verifies/copies them from --model-source.
+It requires a new output directory and verifies actual disk headroom.
+Existing directories and engine registrations are never overwritten.
+
+Open Tools → Local engine profiles, choose the printed local-model.json,
+wait for the complete inventory check and save the registration.
+If FFmpeg is not set up, run the application bundle's SetupLocalAudio.cmd,
+then select its printed FFmpeg path in Audio Studio → Production →
+Choose FFmpeg executable. Keep FFprobe beside it.
+
+For the first music check, choose MusicGen, the prepared manifest and a
+two-second duration. CPU generation may take several minutes.
+Use your actual saved profile reference in structured scenes.
+After moving the entire model directory, select the original profile
+and Locate moved music installation. This preserves its ID/name/enabled
+state and saved scene links while rechecking the identical full manifest.
+
+The runtime, notices and source inputs remain in this private owner kit.
+Model weights use CC-BY-NC-4.0. This is not a public redistribution grant,
+a listening review, a long-duration inference result, or an automatic
+engine registration.
