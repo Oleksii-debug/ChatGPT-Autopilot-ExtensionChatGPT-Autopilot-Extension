@@ -205,6 +205,37 @@ def signed_location(value):
     return parsed
 
 
+HTTP_STAGES = frozenset({"release_metadata", "asset_api", "asset_storage",
+                         "asset_redirect", "asset_length"})
+
+
+class InputHTTPError(ValueError):
+    def __init__(self, stage, status):
+        require(stage in HTTP_STAGES and type(status) is int and 100 <= status <= 599)
+        self.stage, self.status = stage, status
+        super().__init__("The fixed owned-input HTTP request was not admitted.")
+
+
+def require_http(status, expected, stage):
+    if status != expected:
+        raise InputHTTPError(stage, status)
+
+
+def validate_http_diagnostic(value):
+    require(type(value) is dict and set(value) == {"schema", "scope", "stage", "http_status"})
+    require(type(value["schema"]) is int and value["schema"] == 1
+            and value["scope"] == "OWNED_INPUT_HTTP_STATUS"
+            and type(value["stage"]) is str and value["stage"] in HTTP_STAGES
+            and type(value["http_status"]) is int and 100 <= value["http_status"] <= 599)
+    return value
+
+
+def public_http_diagnostic(error):
+    require(isinstance(error, InputHTTPError))
+    return validate_http_diagnostic(dict(schema=1, scope="OWNED_INPUT_HTTP_STATUS",
+                                         stage=error.stage, http_status=error.status))
+
+
 def api(path, token):
     require(path.startswith("/repos/" + REPOSITORY + "/") and type(token) is str and token)
     connection = http.client.HTTPSConnection("api.github.com", timeout=60)
@@ -213,7 +244,7 @@ def api(path, token):
             "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28", "User-Agent": MARKER})
         response = connection.getresponse()
-        require(response.status == 200)
+        require_http(response.status, 200, "release_metadata")
         raw = response.read(2 * 1024**2 + 1)
         require(len(raw) <= 2 * 1024**2)
         return json.loads(raw)
@@ -246,17 +277,23 @@ def download(destination, token):
             headers={"Authorization": "Bearer " + token, "Accept": "application/octet-stream",
                      "X-GitHub-Api-Version": "2022-11-28", "User-Agent": MARKER})
         response = connection.getresponse()
+        stage = "asset_api"
         if response.status == 302:
-            location = signed_location(response.getheader("Location", ""))
+            try:
+                location = signed_location(response.getheader("Location", ""))
+            except ValueError:
+                raise InputHTTPError("asset_redirect", 302) from None
             response.close()
             connection.close()
             connection = http.client.HTTPSConnection(location.hostname, timeout=90)
             connection.request("GET", location.path + ("?" + location.query if location.query else ""),
                                headers={"User-Agent": MARKER})
             response = connection.getresponse()
-        require(response.status == 200)
+            stage = "asset_storage"
+        require_http(response.status, 200, stage)
         length = response.getheader("Content-Length")
-        require(length is None or length == str(ASSET_BYTES))
+        if length is not None and length != str(ASSET_BYTES):
+            raise InputHTTPError("asset_length", response.status)
         count, digest, deadline = 0, hashlib.sha256(), time.monotonic() + 1200
         with destination.open("xb") as stream:
             while True:
@@ -339,6 +376,8 @@ def prepare(owner, work, reviewed):
         return 0
     except BaseException as error:
         result.update(status="FAIL", error=classify(error), locations=public_locations(error))
+        if isinstance(error, InputHTTPError):
+            write_new(work / "admission-http.json", public_http_diagnostic(error))
         save_result(work, result)
         return 1
 
@@ -603,8 +642,12 @@ def firewall_inputs(work):
 
 
 def summarize(work):
+    http_detail = None
     try:
         result = validate_public_result(read_json(work / "aggregate.json"))
+        if (work / "admission-http.json").exists():
+            require(result["status"] == "FAIL" and result["phase"] == "acquisition")
+            http_detail = validate_http_diagnostic(read_json(work / "admission-http.json", 4096))
         if result["status"] == "RUNNING":
             result.update(status="FAIL", error="PROCESS_EXIT")
         elif result["status"] == "PASS":
@@ -617,12 +660,16 @@ def summarize(work):
             if not settled:
                 result.update(status="FAIL", error="PROCESS_EXIT")
     except BaseException:
+        http_detail = None
         workflow = os.environ.get("GITHUB_SHA", "")
         if not valid_commit(workflow):
             workflow = "0" * 40
         result = initial_result(workflow)
         result.update(status="FAIL", error="INTERNAL")
     print("RESONANCE_ADAPTER_SUMMARY " + json.dumps(result, ensure_ascii=True, sort_keys=True), flush=True)
+    if http_detail is not None:
+        print("RESONANCE_INPUT_HTTP_STATUS " + json.dumps(http_detail, ensure_ascii=True, sort_keys=True),
+              flush=True)
     return 0 if result["status"] == "PASS" else 1
 
 

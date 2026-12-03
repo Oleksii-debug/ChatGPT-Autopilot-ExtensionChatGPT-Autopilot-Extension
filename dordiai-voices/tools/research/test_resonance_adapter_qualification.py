@@ -92,6 +92,97 @@ class SourceContracts(unittest.TestCase):
         self.assertNotIn("Authorization", requests[1][3])
         self.assertNotIn("synthetic-private-token", repr(requests[1]))
 
+    def test_input_http_diagnostic_has_only_finite_allowlisted_fields(self):
+        diagnostic = q.public_http_diagnostic(q.InputHTTPError("release_metadata", 404))
+        self.assertEqual(diagnostic, dict(schema=1, scope="OWNED_INPUT_HTTP_STATUS",
+                                         stage="release_metadata", http_status=404))
+        for change in ({"message": "private synthetic diagnostic"},
+                       {"stage": "https://private.invalid/token"},
+                       {"http_status": True}, {"http_status": 600}, {"schema": True}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                q.validate_http_diagnostic(dict(diagnostic, **change))
+        self.assertNotIn("404", str(q.InputHTTPError("release_metadata", 404)))
+
+    def test_release_metadata_http_failure_never_reads_or_reports_response_body(self):
+        requests = []
+        class Response:
+            status = 404
+            def read(self, amount):
+                raise AssertionError("An unsuccessful private response must not be read.")
+        class Connection:
+            def __init__(self, host, timeout):
+                self.host = host
+            def request(self, method, path, headers):
+                requests.append((method, path))
+            def getresponse(self):
+                return Response()
+            def close(self):
+                pass
+        with patch.object(q.http.client, "HTTPSConnection", Connection):
+            with self.assertRaises(q.InputHTTPError) as raised:
+                q.api("/repos/" + q.REPOSITORY + "/releases/" + str(q.RELEASE),
+                      "synthetic-private-token")
+        self.assertEqual(q.public_http_diagnostic(raised.exception)["http_status"], 404)
+        self.assertEqual(raised.exception.stage, "release_metadata")
+        self.assertEqual(requests, [("GET", "/repos/" + q.REPOSITORY + "/releases/" + str(q.RELEASE))])
+
+    def test_failed_asset_http_retains_stage_without_token_forwarding_or_file_creation(self):
+        for redirect in (False, True):
+            requests = []
+            class Response:
+                def __init__(self, status):
+                    self.status = status
+                def getheader(self, name, default=None):
+                    return {"Location": "https://release-assets.githubusercontent.com/owned?sig=short"}.get(name, default)
+                def read(self, amount):
+                    raise AssertionError("An unsuccessful private response must not be read.")
+                def close(self):
+                    pass
+            class Connection:
+                def __init__(self, host, timeout):
+                    self.host = host
+                def request(self, method, path, headers):
+                    requests.append((self.host, method, headers))
+                def getresponse(self):
+                    return Response(302 if redirect and self.host == "api.github.com" else 403)
+                def close(self):
+                    pass
+            with self.subTest(redirect=redirect), tempfile.TemporaryDirectory() as temporary:
+                destination = Path(temporary) / "never-created"
+                with patch.object(q.http.client, "HTTPSConnection", Connection):
+                    with self.assertRaises(q.InputHTTPError) as raised:
+                        q.download(destination, "synthetic-private-token")
+                self.assertFalse(destination.exists())
+                self.assertEqual(raised.exception.stage, "asset_storage" if redirect else "asset_api")
+                self.assertEqual(raised.exception.status, 403)
+                self.assertTrue(all(row[1] == "GET" for row in requests))
+                if redirect:
+                    self.assertNotIn("Authorization", requests[1][2])
+                    self.assertNotIn("synthetic-private-token", repr(requests[1]))
+
+    def test_failed_summary_emits_only_valid_bounded_http_diagnostic(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            result = q.initial_result("a" * 40)
+            result.update(status="FAIL", phase="acquisition", error="ADMISSION")
+            q.write_new(work / "aggregate.json", result)
+            diagnostic = q.public_http_diagnostic(q.InputHTTPError("release_metadata", 404))
+            q.write_new(work / "admission-http.json", diagnostic)
+            captured = io.StringIO()
+            with patch.object(sys, "stdout", captured):
+                self.assertEqual(q.summarize(work), 1)
+            rows = captured.getvalue().splitlines()
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(json.loads(rows[1].split(" ", 1)[1]), diagnostic)
+            (work / "admission-http.json").write_bytes(
+                json.dumps(dict(diagnostic, private_message="DO_NOT_DISCLOSE")).encode("ascii"))
+            captured = io.StringIO()
+            with patch.object(sys, "stdout", captured):
+                self.assertEqual(q.summarize(work), 1)
+            self.assertNotIn("DO_NOT_DISCLOSE", captured.getvalue())
+            self.assertNotIn("RESONANCE_INPUT_HTTP_STATUS", captured.getvalue())
+            self.assertEqual(json.loads(captured.getvalue().split(" ", 1)[1])["error"], "INTERNAL")
+
     def test_public_summary_refuses_catalogue_or_diagnostic_extras(self):
         value = q.initial_result("a" * 40)
         value["catalogue"] = ["private synthetic marker"]

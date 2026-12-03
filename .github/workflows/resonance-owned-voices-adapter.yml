@@ -15,6 +15,11 @@ concurrency:
 
 jobs:
   installed-adapter:
+    # GitHub exposes a DRAFT release only to repository writers. The fixed
+    # acquisition code uses GET only and cannot mutate the original release.
+    permissions:
+      contents: write
+      actions: read
     if: github.repository == 'Oleksii-debug/ChatGPT-Autopilot-ExtensionChatGPT-Autopilot-Extension'
     runs-on: windows-2022
     timeout-minutes: 100
