@@ -295,5 +295,145 @@ class SourceContracts(unittest.TestCase):
             self.assertEqual(value["completed_cases"], 10)
 
 
+
+class _AudioCapture(io.BytesIO):
+    writeframesraw = io.BytesIO.write
+
+
+def _public_pcm_stream(row, request, audio):
+    pcm = q.base64.b64decode(row["pcm"], validate=True)
+    if not pcm or len(pcm) % 2:
+        raise ValueError("Invalid public PCM")
+    if len(pcm) > 16:
+        raise ValueError("Public PCM budget exceeded")
+    audio.writeframesraw(pcm)
+    return len(pcm)
+
+
+def _different_public_stream(row, request, audio):
+    pcm = q.base64.b64decode(row["pcm"], validate=True)
+    audio.writeframesraw(pcm)
+
+
+def _without_pcm_checkpoint():
+    return None
+
+
+def _duplicate_pcm_checkpoints(row, request, audio):
+    pcm = q.base64.b64decode(row["pcm"], validate=True)
+    audio.writeframesraw(pcm)
+    audio.writeframesraw(pcm)
+
+
+class PCMObservationContracts(unittest.TestCase):
+    def test_counts_only_validated_pcm_before_the_unchanged_write(self):
+        audio, observed = _AudioCapture(), []
+        row = {"pcm": "AQACAA==", "engine": "profile", "profile": "public-profile"}
+        request = {"mode": "reference", "profile": "public-profile", "language": "ru",
+                   "nativeProfile": True}
+        def observe(actual_row, actual_request, pcm):
+            q.selected_renderer(actual_row, actual_request)
+            self.assertEqual(audio.getvalue(), b"")
+            self.assertIsNotNone(sys.gettrace())
+            observed.append((actual_row, actual_request, pcm))
+        previous = sys.gettrace()
+        restore = q.install_pcm_observer(_public_pcm_stream, observe)
+        try:
+            self.assertEqual(_public_pcm_stream(row, request, audio), 4)
+        finally:
+            restore()
+        self.assertIs(sys.gettrace(), previous)
+        self.assertEqual(observed, [(row, request, b"\x01\x00\x02\x00")])
+        self.assertEqual(audio.getvalue(), b"\x01\x00\x02\x00")
+
+    def test_invalid_pcm_never_counts_as_an_observed_chunk(self):
+        observed = []
+        previous = sys.gettrace()
+        restore = q.install_pcm_observer(_public_pcm_stream, lambda *args: observed.append(args))
+        try:
+            for raw in (b"", b"\x01", b"\x01\x00" * 9):
+                with self.subTest(bytes=len(raw)), self.assertRaises(ValueError):
+                    _public_pcm_stream({"pcm": q.base64.b64encode(raw).decode("ascii")},
+                                       {}, _AudioCapture())
+        finally:
+            restore()
+        self.assertFalse(observed)
+        self.assertIs(sys.gettrace(), previous)
+
+    def test_same_source_line_in_another_code_object_is_not_claimed(self):
+        observed = []
+        restore = q.install_pcm_observer(_public_pcm_stream, lambda *args: observed.append(args))
+        try:
+            audio = _AudioCapture()
+            _different_public_stream({"pcm": "AQA="}, {}, audio)
+            self.assertEqual(audio.getvalue(), b"\x01\x00")
+        finally:
+            restore()
+        self.assertFalse(observed)
+
+    def test_an_unobserved_foreign_thread_is_not_claimed(self):
+        observed, written, errors = [], [], []
+        restore = q.install_pcm_observer(_public_pcm_stream, lambda *args: observed.append(args))
+        def run():
+            try:
+                audio = _AudioCapture()
+                _public_pcm_stream({"pcm": "AQA="}, {}, audio)
+                written.append(audio.getvalue())
+            except BaseException as error:
+                errors.append(error)
+        thread = q.threading.Thread(target=run)
+        try:
+            thread.start()
+            thread.join(timeout=5)
+            self.assertFalse(thread.is_alive())
+        finally:
+            restore()
+        self.assertFalse(errors)
+        self.assertEqual(written, [b"\x01\x00"])
+        self.assertFalse(observed)
+
+    def test_missing_or_ambiguous_prewrite_checkpoint_is_refused(self):
+        previous = sys.gettrace()
+        for stream in (_without_pcm_checkpoint, _duplicate_pcm_checkpoints):
+            with self.subTest(stream=stream.__name__), self.assertRaisesRegex(ValueError, "checkpoint"):
+                q.install_pcm_observer(stream, lambda *args: None)
+            self.assertIs(sys.gettrace(), previous)
+
+    def test_existing_thread_observer_is_not_overwritten(self):
+        sentinel = object()
+        with patch.object(q.sys, "gettrace", return_value=sentinel), \
+                patch.object(q.sys, "settrace") as settrace:
+            with self.assertRaisesRegex(ValueError, "own calling-thread observer"):
+                q.install_pcm_observer(_public_pcm_stream, lambda *args: None)
+            settrace.assert_not_called()
+
+    def test_observer_failure_still_restores_the_original_trace(self):
+        previous = sys.gettrace()
+        def fail(*args):
+            raise RuntimeError("Public observer refusal")
+        restore = q.install_pcm_observer(_public_pcm_stream, fail)
+        try:
+            with self.assertRaisesRegex(RuntimeError, "Public observer refusal"):
+                _public_pcm_stream({"pcm": "AQA="}, {}, _AudioCapture())
+        finally:
+            restore()
+        self.assertIs(sys.gettrace(), previous)
+
+    def test_original_renderer_profile_and_route_predicate_is_retained(self):
+        for language, engine in (("uk", "baseline"), ("en", "profile"), ("ru", "profile")):
+            request = dict(mode="reference", profile="public-profile", language=language,
+                           nativeProfile=language in {"en", "ru"})
+            with self.subTest(language=language):
+                q.selected_renderer(dict(profile="public-profile", engine=engine), request)
+                with self.assertRaisesRegex(RuntimeError, "different voice profile"):
+                    q.selected_renderer(dict(profile="other-profile", engine=engine), request)
+                wrong = "profile" if engine == "baseline" else "baseline"
+                with self.assertRaisesRegex(RuntimeError, "another route"):
+                    q.selected_renderer(dict(profile="public-profile", engine=wrong), request)
+        native_failure = RuntimeError(
+            "The selected native voice route did not produce this audio; fallback output was not accepted.")
+        self.assertEqual(q.classify(native_failure), "RENDERER_ROUTE")
+
+
 if __name__ == "__main__":
     unittest.main()

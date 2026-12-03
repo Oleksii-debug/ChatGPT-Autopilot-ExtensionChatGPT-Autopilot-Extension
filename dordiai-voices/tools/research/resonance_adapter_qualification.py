@@ -12,6 +12,7 @@ import ctypes
 import hashlib
 import http.client
 import importlib.util
+import inspect
 import ipaddress
 import json
 import os
@@ -24,13 +25,14 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from urllib.parse import urlsplit
 import wave
 
 REPOSITORY = "Oleksii-debug/ChatGPT-Autopilot-ExtensionChatGPT-Autopilot-Extension"
-SOURCE = "5448c53f614e914f9fdc823474e485779d8d7713"
+SOURCE = "79a7a49197f9400184aceb567b2a54c003c2b473"
 BINARY_SOURCE = "2d70515a4c49413efcb23198491bbc675a55db0a"
 RELEASE = 454633971
 ASSET = 779924768
@@ -49,6 +51,7 @@ STATES = {"RUNNING", "PASS", "FAIL"}
 REASONS = {
     "dordiai-voices returned an unbound or different voice profile.": "RENDERER_PROFILE",
     "dordiai-voices changed the selected renderer or fell back to another route.": "RENDERER_ROUTE",
+    "The selected native voice route did not produce this audio; fallback output was not accepted.": "RENDERER_ROUTE",
     "dordiai-voices returned a different or unbound speaker profile.": "RENDERER_SPEAKER",
 }
 PUBLIC_FILES = {"engines.py", "dordiai_discovery.py", "dordiai_process.py",
@@ -122,6 +125,7 @@ def initial_result(workflow):
                 input_release_id=RELEASE, input_asset_id=ASSET, input_sha256=ASSET_SHA256,
                 status="RUNNING", phase="startup", error="NONE", locations=[],
                 **{name: 0 for name in COUNTS}, **{name: False for name in FLAGS},
+                pcm_observer="verified-installed-prewrite-trace/1",
                 manual_nvda="NOT_RUN", physical_audio="NOT_RUN", pronunciation="NOT_RUN",
                 full_catalogue="NOT_RUN", redistribution="NOT_AUTHORIZED")
 
@@ -357,7 +361,9 @@ def prepare(owner, work, reviewed):
         files["dordiai-release.json"] = sha_file(private / "dordiai-release.json")
         require(1 <= len(files) <= 40960)
         for name in ("kx47Runtime/python/python.exe", "kx47Runtime/nvda_worker.py",
-                     "kx47Runtime/models/voices/catalog.json"):
+                     "kx47Runtime/models/voices/catalog.json",
+                     "kx47Runtime/models/PocketTTS/ru/pocket-ru.exe",
+                     "kx47Runtime/models/PocketTTS/ru/config.yaml"):
             require(name in files)
         reviewed_manifest = dict(
             schema_version=1, engine="dordiai-voices", model_id="owned-dev13-local-qualification",
@@ -366,7 +372,11 @@ def prepare(owner, work, reviewed):
             license_accepted=True, trusted_weights=True, personal_noncommercial=True,
             files=files, settings=dict(protocol="nvda-worker-jsonl-pcm24k-v1",
                 python="kx47Runtime/python/python.exe", worker="kx47Runtime/nvda_worker.py",
-                catalog="kx47Runtime/models/voices/catalog.json"))
+                catalog="kx47Runtime/models/voices/catalog.json",
+                native_russian_process=dict(protocol="pockettts-serve-pipe/1",
+                    executable="kx47Runtime/models/PocketTTS/ru/pocket-ru.exe",
+                    config="kx47Runtime/models/PocketTTS/ru/config.yaml",
+                    profiles="kx47Runtime/models/voices/native_profiles")))
         write_new(private / MANIFEST_NAME, reviewed_manifest)
         result["runtime_files"] = len(files)
         save_result(work, result)
@@ -475,6 +485,63 @@ def native_processes_absent(work):
     require(len(result.stdout) <= 100 and result.stdout.strip() == b"0")
 
 
+def selected_renderer(row, request):
+    """Retain the original qualification's independent route/profile predicate."""
+    if request.get("mode") != "reference":
+        return
+    profile, language = request["profile"], request["language"]
+    if row.get("profile") != profile:
+        raise RuntimeError("dordiai-voices returned an unbound or different voice profile.")
+    if request.get("wideLocale"):
+        expected = {"wide:" + language}
+    elif request.get("nativeLocale"):
+        expected = {"native-locale:" + language, "classmate-locale:" + language}
+    elif request.get("nativeProfile"):
+        expected = {"profile"}
+    else:
+        expected = {"baseline"}
+    renderer = row.get("engine")
+    if type(renderer) is not str or renderer not in expected:
+        raise RuntimeError("dordiai-voices changed the selected renderer or fell back to another route.")
+    if (request.get("wideLocale") or request.get("nativeLocale")) and row.get("speaker") != profile:
+        raise RuntimeError("dordiai-voices returned a different or unbound speaker profile.")
+
+
+def install_pcm_observer(stream, observe):
+    """Observe one verified installed code object at its validated pre-write line."""
+    previous = sys.gettrace()
+    require(previous is None, "The qualification requires its own calling-thread observer.")
+    owner_thread = threading.get_ident()
+    lines, first = inspect.getsourcelines(stream)
+    checkpoints = [first + offset for offset, line in enumerate(lines)
+                   if line.strip() == "audio.writeframesraw(pcm)"]
+    require(len(checkpoints) == 1, "The installed validated PCM checkpoint changed.")
+    code, checkpoint = stream.__code__, checkpoints[0]
+
+    def trace(frame, event, argument):
+        if frame.f_code is not code:
+            return None
+        if event == "line" and frame.f_lineno == checkpoint:
+            require(threading.get_ident() == owner_thread and sys.gettrace() is trace,
+                    "The installed PCM observer left its calling thread.")
+            local = frame.f_locals
+            observe(local["row"], local["request"], local["pcm"])
+        return trace
+
+    def restore():
+        require(threading.get_ident() == owner_thread, "Restore the original calling-thread observer.")
+        sys.settrace(previous)
+
+    try:
+        sys.settrace(trace)
+        require(sys.gettrace() is trace and threading.get_ident() == owner_thread,
+                "The calling-thread PCM observer was not installed.")
+    except BaseException:
+        sys.settrace(previous)
+        raise
+    return restore
+
+
 def qualify(owner, product, work):
     workflow = owner_identity(owner)
     work = owned_work(work)
@@ -506,23 +573,24 @@ def qualify(owner, product, work):
         from carr_library.audio.capture_process import stop_owned_process
         from carr_library.audio.model_manifest import LocalModelManifest
         from carr_library.runtime_settings import EngineProfileStore, configured_voice_registry
-        original_start, original_renderer = engines.start_owned_process, engines._dordiai_renderer
+        original_start = engines.start_owned_process
         observed = dict(cancel=False, cancel_at=None, chunks=0)
         def start(*args, **kwargs):
             process = original_start(*args, **kwargs)
             processes.append(process)
             return process
-        def renderer(row, request):
-            original_renderer(row, request)
-            raw = base64.b64decode(row.get("chunk", row.get("pcm")), validate=True)
-            require(bool(raw) and len(raw) % 2 == 0)
+        def renderer(row, request, raw):
+            selected_renderer(row, request)
+            require(type(raw) is bytes and bool(raw) and len(raw) % 2 == 0)
             observed["chunks"] += 1
             result["observed_chunks"] += 1
             if observed["cancel"]:
                 observed["cancel_at"] = time.monotonic()
                 observed["cancel"] = False
-        engines.start_owned_process, engines._dordiai_renderer = start, renderer
-        hooks = engines, original_start, original_renderer
+        engines.start_owned_process = start
+        hooks = engines, original_start, None
+        restore_trace = install_pcm_observer(engines.DordiaiVoicesEngine._stream, renderer)
+        hooks = engines, original_start, restore_trace
         manifest = LocalModelManifest.load(private / MANIFEST_NAME, engine="dordiai-voices",
                                             expected_sha256=admission["manifest_sha256"])
         manifest.verify(require_complete=True, require_unlinked=True)
@@ -610,16 +678,20 @@ def qualify(owner, product, work):
         return 1
     finally:
         if hooks is not None:
-            module, original_start, original_renderer = hooks
-            module.start_owned_process, module._dordiai_renderer = original_start, original_renderer
+            module, original_start, restore_trace = hooks
             try:
-                for process in processes:
-                    stop_owned_process(process)
-            except BaseException as error:
-                result.update(status="FAIL", owned_processes_settled=False, error=classify(error),
-                              locations=public_locations(error))
-                save_result(work, result)
-                raise
+                if restore_trace is not None:
+                    restore_trace()
+            finally:
+                module.start_owned_process = original_start
+                try:
+                    for process in processes:
+                        stop_owned_process(process)
+                except BaseException as error:
+                    result.update(status="FAIL", owned_processes_settled=False, error=classify(error),
+                                  locations=public_locations(error))
+                    save_result(work, result)
+                    raise
         sys.pycache_prefix, sys.dont_write_bytecode = previous_cache
 
 
