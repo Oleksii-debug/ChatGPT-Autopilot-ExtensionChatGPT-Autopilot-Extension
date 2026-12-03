@@ -492,6 +492,7 @@ class WorkerDiagnosticContracts(unittest.TestCase):
         for payload, exception, module, winerror in cases:
             with self.subTest(exception=exception, module=module), tempfile.TemporaryFile("w+b") as stream:
                 stream.write(payload)
+                stream.flush()
                 value = q.worker_diagnostic(self._process(), stream, "synthesis", "EXITED", 1)
                 self.assertEqual(value["terminal_exception"], exception)
                 self.assertEqual(value["missing_module_root"], module)
@@ -537,6 +538,7 @@ class WorkerDiagnosticContracts(unittest.TestCase):
         module = SimpleNamespace(start_owned_process=original_start, _stop=original_stop)
         with tempfile.TemporaryFile("w+b") as actual:
             actual.write(b"RuntimeError: PRIVATE runtime detail\n")
+            actual.flush()
             class Guarded:
                 def fileno(self):
                     return actual.fileno()
