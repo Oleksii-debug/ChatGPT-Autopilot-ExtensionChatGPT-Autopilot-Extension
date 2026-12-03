@@ -27,7 +27,7 @@ jobs:
       run:
         shell: pwsh
     env:
-      PRODUCT_COMMIT: cc117db34ba23d0a64855fee85eb59e9a42890c4
+      PRODUCT_COMMIT: 5448c53f614e914f9fdc823474e485779d8d7713
       PYTHONUTF8: '1'
       PYTHONUNBUFFERED: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -58,7 +58,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Oleksii-debug/AudioTacticalFPS
-          ref: cc117db34ba23d0a64855fee85eb59e9a42890c4
+          ref: 5448c53f614e914f9fdc823474e485779d8d7713
           path: product
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0

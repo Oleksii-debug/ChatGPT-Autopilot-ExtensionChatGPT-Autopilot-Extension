@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 import wave
 
 REPOSITORY = "Oleksii-debug/ChatGPT-Autopilot-ExtensionChatGPT-Autopilot-Extension"
-SOURCE = "cc117db34ba23d0a64855fee85eb59e9a42890c4"
+SOURCE = "5448c53f614e914f9fdc823474e485779d8d7713"
 BINARY_SOURCE = "2d70515a4c49413efcb23198491bbc675a55db0a"
 RELEASE = 454633971
 ASSET = 779924768
