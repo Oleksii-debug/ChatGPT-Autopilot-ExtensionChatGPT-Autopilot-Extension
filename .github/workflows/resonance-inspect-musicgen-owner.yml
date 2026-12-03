@@ -270,7 +270,9 @@ jobs:
                                 "kit_extraction": extracted_file["sha256"], "source_wheel": core_after_file["sha256"]},
               "private_owner_delivery": True, "listening": "NOT_RUN", "long_form_generation": "NOT_RUN",
           }
-          receipt_bytes = (json.dumps(receipt, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+          # The original Windows binder opens this UTF-8 text file with newline=None.
+          # Reconstruct its CRLF translation exactly, retaining the original size and SHA.
+          receipt_bytes = (json.dumps(receipt, ensure_ascii=False, indent=2, sort_keys=True) + "\n").replace("\n", "\r\n").encode("utf-8")
           require(len(receipt_bytes) == EXPECTED_ASSETS[2]["bytes"]
                   and hashlib.sha256(receipt_bytes).hexdigest() == EXPECTED_ASSETS[2]["sha256"],
                   "The reconstructed exact delivered qualification JSON differs.")
