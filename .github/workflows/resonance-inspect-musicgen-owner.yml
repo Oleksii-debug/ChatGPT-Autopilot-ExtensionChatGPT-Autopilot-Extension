@@ -1,0 +1,309 @@
+name: Inspect delivered MusicGen owner evidence
+on:
+  push:
+    branches: [resonance/inspect-musicgen-owner-764ac38-20261203]
+    paths: [.github/workflows/resonance-inspect-musicgen-owner.yml]
+  workflow_dispatch:
+permissions:
+  actions: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Bind retained owner kit and moved CORE receipts without execution
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          python3 -I -B - <<'PY'
+          import hashlib
+          import io
+          import json
+          import math
+          import os
+          from pathlib import PurePosixPath, PureWindowsPath
+          import stat
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlsplit
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+          import zipfile
+          
+          REPOSITORY = "Oleksii-debug/ChatGPT-Autopilot-ExtensionChatGPT-Autopilot-Extension"
+          ARTIFACT_ID = 15743379666
+          EXPECTED_SIZE = 302661
+          EXPECTED_SHA = "28fa8835096859c7b19292d691284f6b5abc99b638368cea63d741d02851c56e"
+          QUALIFICATION = "a12204f96acc38b921de5713476041a1f0e48c04"
+          APPLICATION = "47616c6d0940060fe7286db22a475fbfc279778b"
+          APP_TREE = "9ad575d2cc2aacbd1bb2fc1aa6091e7b70dd4142"
+          CONSUMER_SHA = "04e9dc93cee9023ce706413aee825eb7a0e8171bf8c55a0053d00d5691b6a210"
+          KIT_SHA = "a4b9f2c72dd4b36eddfb8209ec171941215129ca60978dc35ef644f2faabe4cb"
+          KIT_BYTES = 760269278
+          KIT_MANIFEST_SHA = "b3ba0352cbf80ce1bc5646f0018fd1bd9c43856d6ecee525ca204781b36b8810"
+          EXPECTED_ASSETS = [
+              {"id": 827850586, "name": "Resonance_MusicGen_Windows_Owner_Kit_47616c6.zip",
+               "bytes": KIT_BYTES, "sha256": KIT_SHA},
+              {"id": 827852768, "name": "Resonance_MusicGen_START_UK_EN.txt",
+               "bytes": 7363, "sha256": "cdbba727ddee577e51fe541fa3135963949eb53ec21e7e640d217fc04f4a5e09"},
+              {"id": 827853081, "name": "Resonance_MusicGen_Owner_Qualification_47616c6.json",
+               "bytes": 17839, "sha256": "aec536da9e5191124a90992441c642d40fb7f87ff53ed17359c2f0ad32fd9958"},
+          ]
+          
+          def require(value, message):
+              if not value:
+                  raise RuntimeError(message)
+          
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          
+          def unique(pairs):
+              result = {}
+              for key, value in pairs:
+                  require(key not in result, "Duplicate JSON field in the original receipt.")
+                  result[key] = value
+              return result
+          
+          def bad_constant(value):
+              raise ValueError("Nonfinite JSON value in the original receipt.")
+          
+          opener = build_opener(NoRedirect())
+          token = os.environ.pop("GH_TOKEN")
+          request = Request(
+              "https://api.github.com/repos/" + REPOSITORY + "/actions/artifacts/"
+              + str(ARTIFACT_ID) + "/zip",
+              headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+                       "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "Resonance-MusicGen-evidence-inspection"})
+          response = None
+          try:
+              response = opener.open(request, timeout=30)
+          except HTTPError as error:
+              if error.code != 302:
+                  error.close()
+                  raise RuntimeError("The GitHub artifact API did not return the expected download.") from None
+              location = error.headers.get("Location", "")
+              error.close()
+              parsed = urlsplit(location)
+              require(parsed.scheme == "https" and parsed.hostname and not parsed.username
+                      and not parsed.password and not parsed.fragment,
+                      "The artifact redirect is not an ordinary HTTPS download.")
+              request = Request(location, headers={"User-Agent": "Resonance-MusicGen-evidence-inspection"})
+              try:
+                  response = opener.open(request, timeout=30)
+              except (HTTPError, URLError, TimeoutError):
+                  raise RuntimeError("The original artifact object could not be retrieved.") from None
+          except (URLError, TimeoutError):
+              raise RuntimeError("The GitHub artifact API could not be reached.") from None
+          finally:
+              del token
+          try:
+              with response:
+                  raw = response.read(EXPECTED_SIZE + 1)
+          except (OSError, TimeoutError):
+              raise RuntimeError("The original artifact download did not complete.") from None
+          require(len(raw) == EXPECTED_SIZE and hashlib.sha256(raw).hexdigest() == EXPECTED_SHA,
+                  "The original artifact bytes differ from the successful owner delivery.")
+          
+          with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+              entries = archive.infolist()
+              names = [row.filename for row in entries]
+              require(0 < len(entries) <= 4096 and len(set(names)) == len(names),
+                      "The original evidence inventory is duplicate or unbounded.")
+              require(sum(row.file_size for row in entries) <= 64 * 1024**2,
+                      "The evidence exceeds its read-only inspection bound.")
+              files, contents = {}, {}
+              for entry in entries:
+                  parts = entry.filename.rstrip("/").split("/")
+                  name = PurePosixPath(entry.filename)
+                  require(not name.is_absolute() and all(part not in ("", ".", "..") for part in parts)
+                          and "\\" not in entry.filename and ":" not in entry.filename and "\0" not in entry.filename
+                          and not entry.flag_bits & 1
+                          and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG, stat.S_IFDIR)
+                          and 0 <= entry.file_size <= 16 * 1024**2,
+                          "Unexpected evidence archive member.")
+                  if entry.is_dir():
+                      require(entry.file_size == 0, "A directory entry contains data.")
+                      continue
+                  require(stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG),
+                          "An evidence file is not ordinary.")
+                  data = archive.read(entry)
+                  require(len(data) == entry.file_size, "Truncated evidence archive member.")
+                  files[entry.filename] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                  contents[entry.filename] = data
+          
+          def selected(relative):
+              matches = [name for name in files if name == relative or name.endswith("/" + relative)]
+              require(len(matches) == 1, "An exact retained evidence member is missing or ambiguous.")
+              name = matches[0]
+              return json.loads(contents[name].decode("utf-8-sig"),
+                                object_pairs_hook=unique, parse_constant=bad_constant), files[name], name
+          
+          def owner_member(relative):
+              return selected("resonance-musicgen-owner-evidence/" + relative)
+          
+          qualification, qualification_file, _ = owner_member("qualification.json")
+          owner, owner_file, _ = owner_member("consumer/owner.json")
+          consumer, consumer_file, _ = owner_member("consumer/consumer.json")
+          built, built_file, _ = owner_member("kit-build.json")
+          extracted, extracted_file, _ = owner_member("kit-extracted.json")
+          core_before, core_before_file, _ = owner_member("core/source-wheel-before.json")
+          core_after, core_after_file, _ = owner_member("core/source-wheel-after.json")
+          firewall, firewall_file, _ = owner_member("owner-firewall.json")
+          prepared, prepared_file, _ = owner_member("owner-prepared.json")
+          manifest, manifest_file, _ = owner_member("owner-draft-manifest.json")
+          draft, draft_file, _ = owner_member("private-draft-receipt.json")
+          
+          require(qualification["status"] == owner["status"] == consumer["status"] == extracted["status"] == "PASS",
+                  "The original current consumer or extraction did not pass.")
+          require(qualification["application_commit"] == APPLICATION and qualification["application_tree"] == APP_TREE
+                  and qualification["core_python"] == "3.11.18" and qualification["model_python"] == "3.11.9",
+                  "The original owner gate source/runtime identities differ.")
+          require(qualification["owner_receipt_sha256"] == owner_file["sha256"]
+                  and qualification["source_proof_after_sha256"] == core_after_file["sha256"]
+                  and owner["consumer_sha256"] == consumer_file["sha256"] and owner["returncode"] == 0,
+                  "Original aggregate, process and child receipts disagree.")
+          require(core_before == core_after and core_before_file == core_after_file
+                  and core_after["source_commit"] == APPLICATION and core_after["source_tree"] == APP_TREE,
+                  "The original source-wheel proof changed.")
+          require(owner["seconds_limit"] == 1200 and consumer["actual_moved_musicgen_inference"] == "PASS",
+                  "The original bounded actual moved render is absent.")
+          installed = consumer["installed_after"]
+          require(consumer["installed_before"] == installed == owner["installed_before"] == owner["installed_after"]
+                  and installed["commit"] == APPLICATION and installed["tree"] == APP_TREE
+                  and installed["qualification_commit"] == QUALIFICATION
+                  and installed["helper_sha256"] == CONSUMER_SHA
+                  and installed["installed_python_files"] == 457 and installed["installed_wheel_members"] == 544
+                  and installed["python"].startswith("3.11.18 ") and len(installed["core_versions"]) == 18
+                  and installed["wheel_sha256"] == core_after["wheel_sha256"]
+                  and installed["source_proof_sha256"] == core_before_file["sha256"],
+                  "The exact installed CORE18 identity or original before/after binding differs.")
+          require(built["status"] == "CODE_RUNTIME_KIT_PREPARED"
+                  and built["archive"]["all_member_bytes_rechecked"] is True
+                  and built["archive"]["sha256"] == extracted["archive_sha256"] == KIT_SHA
+                  and built["archive"]["bytes"] == extracted["archive_bytes"] == KIT_BYTES
+                  and built["kit_manifest_sha256"] == extracted["kit_manifest_sha256"] == KIT_MANIFEST_SHA
+                  and extracted["qualification_commit"] == QUALIFICATION
+                  and extracted["files"] == 35087 and extracted["expanded_bytes"] == 2537036258,
+                  "The complete ZIP and independently extracted kit no longer agree.")
+          require(consumer["kit_before"] == consumer["kit_after"]
+                  and consumer["kit_before"]["manifest_sha256"] == KIT_MANIFEST_SHA
+                  and prepared["status"] == "PREPARED" and prepared["application_commit"] == APPLICATION
+                  and prepared["kit_manifest_sha256"] == KIT_MANIFEST_SHA
+                  and prepared["model_manifest_sha256"] == consumer["manifest_sha256"],
+                  "The actual owner setup and complete moved installation differ.")
+          registered, moved = consumer["registered_profile"], consumer["moved_profile"]
+          require(all(registered[key] == moved[key] for key in ("id", "name", "engine", "enabled", "manifest_sha256"))
+                  and registered["manifest_path"] != moved["manifest_path"]
+                  and moved["manifest_sha256"] == consumer["manifest_sha256"]
+                  and consumer["inventory_before"] == consumer["inventory_after"],
+                  "The saved profile identity or complete moved inventory changed.")
+          require(consumer["ffmpeg"]["version"] == "9.1"
+                  and firewall["status"] == "APPLIED" and firewall["active_rule_count"] == 24
+                  and len(set(firewall["programs"])) == 12
+                  and set(firewall["directions"]) == {"Inbound", "Outbound"}
+                  and set(firewall["profiles_enabled"]) == {"Domain", "Private", "Public"}
+                  and consumer["firewall"]["sha256"] == firewall_file["sha256"]
+                  and consumer["firewall"]["active_rule_count"] == 24
+                  and all(PureWindowsPath(path).is_absolute() and ".." not in PureWindowsPath(path).parts
+                          for path in firewall["programs"])
+                  and consumer["firewall"]["programs"] == sorted(str(PureWindowsPath(path)).lower()
+                                                               for path in firewall["programs"]),
+                  "The actual native denial or reviewed FULL9.1 selection differs.")
+          require(consumer["network_probes"]["core"]["blocked"] is True
+                  and consumer["network_probes"]["model"]["blocked"] is True
+                  and consumer["network_probes"]["core"]["python"].startswith("3.11.18 ")
+                  and consumer["network_probes"]["model"]["python"].startswith("3.11.9 "),
+                  "Both original runtimes must have observed blocked outbound attempts.")
+          render = consumer["render"]
+          peak, loudness = render["peak"], render["loudness"]
+          require((peak["frames"], peak["sample_rate"], peak["channels"]) == (96000, 48000, 1)
+                  and 0 < peak["peak"] < 1 and peak["clipped"] is False
+                  and render["sha256"] == render["provenance"]["sha256"]
+                  and render["provenance"]["engine"] == "musicgen"
+                  and all(value is not None and math.isfinite(value) for key, value in loudness.items()
+                          if key != "measurement")
+                  and loudness["true_peak_dbfs"] < 0,
+                  "The retained moved render geometry/provenance/measurements differ.")
+          for stream in ("stdout", "stderr"):
+              matches = [name for name in files if name.endswith("/resonance-musicgen-owner-evidence/consumer/" + stream + ".log")
+                         or name == "resonance-musicgen-owner-evidence/consumer/" + stream + ".log"]
+              require(len(matches) == 1 and owner[stream + "_sha256"] == files[matches[0]]["sha256"],
+                      "An original owned consumer log changed.")
+          require(consumer["human_listening"] == consumer["long_form_generation"] ==
+                  qualification["listening"] == qualification["long_form_generation"] == "NOT_RUN",
+                  "Do not relabel human listening or long-form generation.")
+          
+          
+          original_source, original_source_file, _ = selected("resonance-musicgen-windows/evidence/source.json")
+          original_ready, original_ready_file, _ = selected("resonance-musicgen-windows/evidence/runtime-ready.json")
+          original_render, original_render_file, _ = selected("resonance-musicgen-windows/evidence/render.json")
+          original_pyav, original_pyav_file, _ = selected("resonance-musicgen-pyav/evidence/qualification.json")
+          provenance = built["source_provenance"]
+          require(provenance["qualification_commit"] == original_source["qualification_commit"] == QUALIFICATION
+                  and provenance["qualification_application_commit"] == original_render["application_commit"] ==
+                      "79a7a49197f9400184aceb567b2a54c003c2b473"
+                  and provenance["qualification_application_tree"] == original_render["application_tree"] ==
+                      "3a1c10c95125a78848c3ceaa72d5bf8d8bc95705"
+                  and provenance["source_receipt_sha256"] == original_source_file["sha256"]
+                  and provenance["runtime_ready_receipt_sha256"] == original_ready_file["sha256"]
+                  and provenance["render_receipt_sha256"] == original_render_file["sha256"]
+                  and provenance["pyav_receipt_sha256"] == original_pyav_file["sha256"] ==
+                      original_render["pyav"]["qualification_sha256"],
+                  "The retained original79 code-runtime qualification provenance differs.")
+          require(original_render["status"] == original_render["actual_musicgen_inference"] ==
+                  original_render["windows_inference"] == original_ready["status"] ==
+                  original_pyav["status"] == original_pyav["native_import_decode"]["status"] == "PASS"
+                  and original_render["device"] == "cpu" and len(original_ready["versions"]) == 144
+                  and (original_render["frames"], original_render["sample_rate"]) == (96000, 48000)
+                  and original_source["controller_sha256"] == provenance["source_pins"]["scripts/musicgen_windows_qualification.py"]
+                  and original_source["shared_helper_sha256"] == provenance["source_pins"]["scripts/musicgen_qualification.py"]
+                  and original_source["lock_sha256"] == provenance["source_pins"]["packaging/musicgen-windows-qualification-lock.json"],
+                  "The original model-route closure, PyAV or real-render gate differs.")
+          
+          receipt = {
+              "schema": 1, "status": "PASS", "application_commit": APPLICATION, "application_tree": APP_TREE,
+              "qualification": qualification, "owner": owner, "consumer": consumer,
+              "kit_build": built, "kit_extraction": extracted, "source_wheel": core_after,
+              "receipt_sha256": {"qualification": qualification_file["sha256"], "owner": owner_file["sha256"],
+                                "consumer": consumer_file["sha256"], "kit_build": built_file["sha256"],
+                                "kit_extraction": extracted_file["sha256"], "source_wheel": core_after_file["sha256"]},
+              "private_owner_delivery": True, "listening": "NOT_RUN", "long_form_generation": "NOT_RUN",
+          }
+          receipt_bytes = (json.dumps(receipt, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+          require(len(receipt_bytes) == EXPECTED_ASSETS[2]["bytes"]
+                  and hashlib.sha256(receipt_bytes).hexdigest() == EXPECTED_ASSETS[2]["sha256"],
+                  "The reconstructed exact delivered qualification JSON differs.")
+          expected_manifest = {"schema": 1, "application_commit": APPLICATION,
+              "files": [{"file": row["name"], **{key: row[key] for key in ("name", "bytes", "sha256")}}
+                        for row in EXPECTED_ASSETS]}
+          require(manifest == expected_manifest and draft["status"] == "PASS"
+                  and draft["repository"] == REPOSITORY and draft["application_repository"] == "Oleksii-debug/AudioTacticalFPS"
+                  and draft["application_commit"] == APPLICATION and draft["id"] == 467971439
+                  and draft["tag"] == "resonance-owner-47135995224-1-76228060"
+                  and draft["probe_only"] is False and draft["visibility_probe"] == "PASS_ANONYMOUS_404"
+                  and draft["assets"] == EXPECTED_ASSETS,
+                  "The original draft delivery differs from the exact accepted three assets.")
+          result = {
+              "schema": 1, "artifact_inspection": "PASS", "artifact_id": ARTIFACT_ID,
+              "artifact_bytes": EXPECTED_SIZE, "artifact_sha256": EXPECTED_SHA,
+              "original_run": 47135995224, "original_job": 144358131333,
+              "qualification_commit": QUALIFICATION, "application_commit": APPLICATION, "application_tree": APP_TREE,
+              "original_moved_core_render": "PASS", "core_python": "3.11.18", "model_python": "3.11.9",
+              "original_code_runtime_qualification_application": original_render["application_commit"],
+              "model_runtime_distributions": len(original_ready["versions"]),
+              "installed_python_files": 457, "installed_wheel_members": 544,
+              "original_render_seconds": consumer["render_seconds"], "render": {
+                  "sha256": render["sha256"], "peak": peak, "loudness": loudness},
+              "kit_bytes": KIT_BYTES, "kit_sha256": KIT_SHA, "kit_manifest_sha256": KIT_MANIFEST_SHA,
+              "kit_members": extracted["files"], "kit_expanded_bytes": extracted["expanded_bytes"],
+              "delivered_receipt_reconstructed_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
+              "private_owner_assets": EXPECTED_ASSETS, "draft_id": draft["id"], "owner_url": draft["owner_url"],
+              "read_only_inspection": True, "new_model_execution": "NOT_RUN", "payload_download_or_publication": "NONE",
+              "human_listening": "NOT_RUN", "long_form_generation": "NOT_RUN",
+              "members": files,
+          }
+          print("MUSICGEN_OWNER_EVIDENCE_JSON_BEGIN", flush=True)
+          print(json.dumps(result, ensure_ascii=True, sort_keys=True, separators=(",", ":")), flush=True)
+          print("MUSICGEN_OWNER_EVIDENCE_JSON_END", flush=True)
+          PY
