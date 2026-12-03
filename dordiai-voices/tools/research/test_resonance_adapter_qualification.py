@@ -1,0 +1,171 @@
+"""Bounded source contracts, not native/model acceptance."""
+import copy
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import wave
+
+PATH = Path(__file__).resolve().with_name("resonance_adapter_qualification.py")
+spec = importlib.util.spec_from_file_location("resonance_owned_adapter_contract", PATH)
+q = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = q
+spec.loader.exec_module(q)
+
+
+def released():
+    pin = dict(binary_source_commit=q.BINARY_SOURCE, repository=q.REPOSITORY,
+               core=dict(name=q.ASSET_NAME, sha256=q.ASSET_SHA256, size_bytes=q.ASSET_BYTES))
+    return dict(id=q.RELEASE, draft=True, published_at=None,
+                body="<!-- dordiai-engineering-backup-v1 -->\n" + json.dumps(pin),
+                assets=[dict(id=q.ASSET, name=q.ASSET_NAME, state="uploaded",
+                             size=q.ASSET_BYTES, digest="sha256:" + q.ASSET_SHA256)])
+
+
+class SourceContracts(unittest.TestCase):
+    def test_exact_existing_draft_input_is_admitted(self):
+        self.assertEqual(q.admit_release(released())["id"], q.ASSET)
+
+    def test_published_or_changed_asset_is_refused(self):
+        for field, value in (("draft", False), ("published_at", "unreviewed")):
+            document = released()
+            document[field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                q.admit_release(document)
+        document = released()
+        document["assets"][0]["digest"] = "sha256:" + "0" * 64
+        with self.assertRaises(ValueError):
+            q.admit_release(document)
+
+    def test_other_binary_source_is_refused(self):
+        document = released()
+        document["body"] = document["body"].replace(q.BINARY_SOURCE, "0" * 40)
+        with self.assertRaises(ValueError):
+            q.admit_release(document)
+
+    def test_download_location_cannot_receive_arbitrary_token_redirects(self):
+        self.assertEqual(q.signed_location("https://release-assets.githubusercontent.com/owned?sig=short").hostname,
+                         "release-assets.githubusercontent.com")
+        for value in ("http://release-assets.githubusercontent.com/x",
+                      "https://api.github.com/x", "https://example.invalid/x",
+                      "https://name:token@release-assets.githubusercontent.com/x",
+                      "https://release-assets.githubusercontent.com:444/x"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                q.signed_location(value)
+
+    def test_signed_asset_request_does_not_inherit_api_credentials(self):
+        payload = b"synthetic transport contract"
+        requests = []
+        class Response:
+            def __init__(self, status):
+                self.status = status
+                self.body = io.BytesIO(payload if status == 200 else b"")
+            def getheader(self, name, default=None):
+                return {"Location": "https://release-assets.githubusercontent.com/owned?sig=short",
+                        "Content-Length": str(len(payload))}.get(name, default)
+            def close(self):
+                pass
+            def read(self, amount):
+                return self.body.read(amount)
+        class Connection:
+            def __init__(self, host, timeout):
+                self.host = host
+            def request(self, method, path, headers):
+                requests.append((self.host, method, path, headers))
+            def getresponse(self):
+                return Response(302 if self.host == "api.github.com" else 200)
+            def close(self):
+                pass
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "input"
+            with patch.object(q.http.client, "HTTPSConnection", Connection), \
+                 patch.object(q, "ASSET_BYTES", len(payload)), \
+                 patch.object(q, "ASSET_SHA256", hashlib.sha256(payload).hexdigest()):
+                q.download(destination, "synthetic-private-token")
+            self.assertEqual(destination.read_bytes(), payload)
+        self.assertEqual(requests[0][3]["Authorization"], "Bearer synthetic-private-token")
+        self.assertNotIn("Authorization", requests[1][3])
+        self.assertNotIn("synthetic-private-token", repr(requests[1]))
+
+    def test_public_summary_refuses_catalogue_or_diagnostic_extras(self):
+        value = q.initial_result("a" * 40)
+        value["catalogue"] = ["private synthetic marker"]
+        with self.assertRaises(ValueError):
+            q.validate_public_result(value)
+
+    def test_public_summary_refuses_uncontrolled_error_strings(self):
+        value = q.initial_result("a" * 40)
+        value["error"] = "private synthetic marker"
+        with self.assertRaises(ValueError):
+            q.validate_public_result(value)
+
+    def test_pass_requires_all_actual_milestones(self):
+        value = q.initial_result("a" * 40)
+        value.update(status="PASS", phase="complete", completed_cases=10,
+                     selected_profiles=3, observed_chunks=11)
+        with self.assertRaises(ValueError):
+            q.validate_public_result(value)
+        value.update({name: True for name in q.FLAGS})
+        self.assertEqual(q.validate_public_result(value)["status"], "PASS")
+        value["recovery"] = False
+        with self.assertRaises(ValueError):
+            q.validate_public_result(value)
+
+    def test_numeric_counts_and_no_manual_claim_are_strict(self):
+        for key, replacement in (("completed_cases", True), ("runtime_files", "private marker"),
+                                 ("manual_nvda", "PASS"), ("source_commit", "0" * 40)):
+            value = q.initial_result("a" * 40)
+            value[key] = replacement
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                q.validate_public_result(value)
+
+    def test_unknown_runtime_error_is_redacted(self):
+        error = RuntimeError("private synthetic voice label and path")
+        self.assertEqual(q.classify(error), "RUNTIME")
+        self.assertNotIn("private", q.classify(error))
+        self.assertEqual(q.public_locations(error), [])
+
+    def test_importable_first_party_binary_extra_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            package = Path(temporary)
+            (package / "__init__.py").write_text("", encoding="ascii")
+            q.checked_package(package)
+            (package / "model_manifest.cp311-win_amd64.pyd").write_bytes(b"not executed")
+            with self.assertRaises(ValueError):
+                q.checked_package(package)
+
+    def test_pcm_is_measured_without_claiming_speech_quality(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "synthetic.wav"
+            with wave.open(str(path), "wb") as stream:
+                stream.setnchannels(1)
+                stream.setsampwidth(2)
+                stream.setframerate(24000)
+                stream.writeframes(b"\1\0" * 2400)
+            self.assertEqual(q.pcm_measure(path), 2400)
+            with wave.open(str(path), "wb") as stream:
+                stream.setnchannels(1)
+                stream.setsampwidth(2)
+                stream.setframerate(24000)
+                stream.writeframes(b"\0\0" * 2400)
+            with self.assertRaises(ValueError):
+                q.pcm_measure(path)
+
+    def test_incomplete_process_result_cannot_be_printed_as_pass(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            q.write_new(work / "aggregate.json", q.initial_result("a" * 40))
+            captured = io.StringIO()
+            with patch.object(sys, "stdout", captured):
+                self.assertEqual(q.summarize(work), 1)
+            value = json.loads(captured.getvalue().split(" ", 1)[1])
+            self.assertEqual((value["status"], value["error"]), ("FAIL", "PROCESS_EXIT"))
+
+
+if __name__ == "__main__":
+    unittest.main()

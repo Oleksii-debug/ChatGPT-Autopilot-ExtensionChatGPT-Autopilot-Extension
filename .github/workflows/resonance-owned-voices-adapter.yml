@@ -1,0 +1,179 @@
+name: Resonance actual owned Dordiai adapter
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [resonance/qualify-owned-voices-adapter-20261203]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: resonance-owned-voices-adapter-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  installed-adapter:
+    if: github.repository == 'Oleksii-debug/ChatGPT-Autopilot-ExtensionChatGPT-Autopilot-Extension'
+    runs-on: windows-2022
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PRODUCT_COMMIT: cc117db34ba23d0a64855fee85eb59e9a42890c4
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+      HF_DATASETS_OFFLINE: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: '1'
+      DO_NOT_TRACK: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+    steps:
+      - name: Preserve the exact reviewed extractor and source bytes
+        run: git config --global core.autocrlf false
+      - name: Check out exact owner qualification code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: owner
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /dordiai-voices/AGENTS.md
+            /dordiai-voices/tools/research/source13_integration.py
+            /dordiai-voices/tools/research/resonance_adapter_qualification.py
+            /dordiai-voices/tools/research/test_resonance_adapter_qualification.py
+      - name: Check out exact Resonance candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Oleksii-debug/AudioTacticalFPS
+          ref: cc117db34ba23d0a64855fee85eb59e9a42890c4
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.11'
+          architecture: x64
+
+      - name: Require strict source-only privacy and admission contracts
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -I -B -m unittest discover -s owner/dordiai-voices/tools/research -p test_resonance_adapter_qualification.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I -B -c "import ast,pathlib; ps=[pathlib.Path('owner/dordiai-voices/tools/research')/n for n in ('resonance_adapter_qualification.py','test_resonance_adapter_qualification.py')]; [ast.parse(p.read_bytes(),filename=str(p)) for p in ps]; print('SOURCE_PARSE_PASS',len(ps),'ACTUAL_INFERENCE_NOT_RUN')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $work = Join-Path $env:RUNNER_TEMP "resonance-dev13-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $raw = Join-Path $env:RUNNER_TEMP "resonance-dev13-raw-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.txt"
+          if ((Test-Path -LiteralPath $work) -or (Test-Path -LiteralPath $raw)) { throw 'Fresh owned qualification paths are required.' }
+          "ADAPTER_WORK=$work" | Add-Content $env:GITHUB_ENV
+          "ADAPTER_RAW=$raw" | Add-Content $env:GITHUB_ENV
+
+      - name: Read only the unchanged owner-reviewed private draft input
+        timeout-minutes: 30
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -I -B owner/dordiai-voices/tools/research/resonance_adapter_qualification.py prepare --owner owner --work $env:ADAPTER_WORK --owner-reviewed-sha256 4aed1ba48e8600dcd5f80bac9b85e5a3d7ce09b209c76a4a2873fe7b9960876d *> $env:ADAPTER_RAW
+          if ($LASTEXITCODE -ne 0) { Write-Output 'OWNED_INPUT_ADMISSION_FAIL; no private diagnostics are published.'; exit 1 }
+          Write-Output 'OWNED_INPUT_ADMISSION_PASS; exact original draft remains unchanged.'
+
+      - name: Install exact application bytes and locked native dependencies
+        timeout-minutes: 12
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $application = Join-Path $env:ADAPTER_WORK 'Application'
+          $environment = Join-Path $application '.venv'
+          $installed = Join-Path $environment 'Scripts/python.exe'
+          $code = 0
+          try {
+            New-Item -ItemType Directory -Path $application | Out-Null
+            python -I -B -m venv --copies $environment *> $env:ADAPTER_RAW
+            if ($LASTEXITCODE -ne 0) { throw 'Environment setup failed.' }
+            & $installed -I -B -m pip install --only-binary=:all: setuptools==84.2.1 wheel==0.48.0 packaging==26.4 *> $env:ADAPTER_RAW
+            if ($LASTEXITCODE -ne 0) { throw 'Build tool setup failed.' }
+            & $installed -I -B -m pip install --only-binary=:all: --no-deps --require-hashes -r product/carr-library/packaging/windows-cp311.lock *> $env:ADAPTER_RAW
+            if ($LASTEXITCODE -ne 0) { throw 'Locked dependency setup failed.' }
+            $env:SOURCE_DATE_EPOCH = (git -C product show -s --format=%ct HEAD).Trim()
+            & $installed -I -B -m pip install --no-deps --no-build-isolation product/carr-library *> $env:ADAPTER_RAW
+            if ($LASTEXITCODE -ne 0) { throw 'Exact application setup failed.' }
+            & $installed -I -B -m pip check *> $env:ADAPTER_RAW
+            if ($LASTEXITCODE -ne 0) { throw 'Installed dependency verification failed.' }
+            & $installed -I -B owner/dordiai-voices/tools/research/resonance_adapter_qualification.py firewall-inputs --work $env:ADAPTER_WORK *> $env:ADAPTER_RAW
+            if ($LASTEXITCODE -ne 0) { throw 'Native program admission failed.' }
+            "ADAPTER_PYTHON=$installed" | Add-Content $env:GITHUB_ENV
+            Write-Output 'INSTALLED_DEPENDENCIES_PASS; actual adapter gate follows.'
+          } catch {
+            Write-Output 'INSTALLED_DEPENDENCIES_FAIL; private diagnostics are not retained.'
+            $code = 1
+          }
+          exit $code
+
+      - name: Exercise actual selected profiles, cancellation and recovery with native egress blocked
+        timeout-minutes: 50
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $programs = @(Get-Content -LiteralPath (Join-Path $env:ADAPTER_WORK 'firewall-programs.json') -Raw | ConvertFrom-Json)
+          $profiles = @(Get-NetFirewallProfile -ErrorAction Stop | Select-Object Name,Enabled)
+          $rules = @()
+          $priorPath = $env:PATH
+          $git = (Get-Command git -ErrorAction Stop).Source
+          $code = 1
+          try {
+            Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True -ErrorAction Stop
+            foreach ($program in $programs) {
+              $name = 'resonance-owned-adapter-' + [Guid]::NewGuid().ToString('N')
+              $rules += $name
+              New-NetFirewallRule -Name $name -DisplayName $name -Direction Outbound -Action Block -Program $program -Profile Any -Enabled True -ErrorAction Stop | Out-Null
+            }
+            $active = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $rules -ErrorAction Stop)
+            $filters = @($active | Get-NetFirewallApplicationFilter -ErrorAction Stop | Select-Object -ExpandProperty Program)
+            if (@(Get-NetFirewallProfile | Where-Object { $_.Enabled -ne 'True' }).Count -ne 0 -or $active.Count -ne $programs.Count -or @($active | Where-Object { $_.Enabled -ne 'True' -or $_.Direction -ne 'Outbound' -or $_.Action -ne 'Block' }).Count -ne 0 -or @(Compare-Object ($programs | Sort-Object) ($filters | Sort-Object)).Count -ne 0) { throw 'Native egress admission failed.' }
+            @{status='PASS';source_commit=$env:PRODUCT_COMMIT;workflow_commit=$env:GITHUB_SHA;active_programs=$programs;all_profiles_enabled=$true} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $env:ADAPTER_WORK 'firewall-proof.json')
+            $env:PATH = "$(Split-Path -Parent $git);$env:SystemRoot\System32;$env:SystemRoot"
+            & $env:ADAPTER_PYTHON -I -B -X utf8 owner/dordiai-voices/tools/research/resonance_adapter_qualification.py qualify --owner owner --product product/carr-library --work $env:ADAPTER_WORK *> $env:ADAPTER_RAW
+            if ($LASTEXITCODE -eq 0) { $code = 0 }
+          } catch {
+            Write-Output 'NATIVE_ADAPTER_OR_FIREWALL_FAIL; only sanitized aggregate evidence follows.'
+            $code = 1
+          } finally {
+            $env:PATH = $priorPath
+            foreach ($name in $rules) {
+              try { Remove-NetFirewallRule -Name $name -ErrorAction Stop }
+              catch { $code = 1 }
+            }
+            foreach ($profile in $profiles) {
+              try { Set-NetFirewallProfile -Profile $profile.Name -Enabled $profile.Enabled -ErrorAction Stop }
+              catch { $code = 1 }
+            }
+          }
+          exit $code
+
+      - name: Emit only the strict aggregate summary
+        if: always() && env.ADAPTER_WORK != ''
+        timeout-minutes: 1
+        run: |
+          python -I -B owner/dordiai-voices/tools/research/resonance_adapter_qualification.py summary --work $env:ADAPTER_WORK
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Remove only owned ephemeral input and private diagnostics after native settlement
+        if: always() && env.ADAPTER_WORK != ''
+        timeout-minutes: 5
+        run: |
+          $code = 0
+          python -I -B owner/dordiai-voices/tools/research/resonance_adapter_qualification.py cleanup --work $env:ADAPTER_WORK *> $env:ADAPTER_RAW
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output 'OWNED_CLEANUP_NOT_CONFIRMED; runner disposal remains responsible for its private temporary files.'
+            $code = 1
+          } else {
+            Write-Output 'OWNED_EPHEMERAL_CLEANUP_PASS'
+          }
+          Remove-Item -LiteralPath $env:ADAPTER_RAW -Force -ErrorAction SilentlyContinue
+          exit $code
