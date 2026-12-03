@@ -12,12 +12,14 @@ import ctypes
 import hashlib
 import http.client
 import importlib.util
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import runpy
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -40,7 +42,7 @@ MANIFEST_NAME = "resonance-owned-input.json"
 MARKER = "resonance-owned-dev13-qualification"
 MAX_TEXT = 65536
 PHASES = {"startup", "acquisition", "extraction", "installed_identity", "registration",
-          "discovery", "synthesis", "cancellation", "recovery", "final_identity", "complete"}
+          "discovery", "synthesis", "cancellation", "recovery", "final_identity", "network_control", "complete"}
 ERRORS = {"NONE", "ADMISSION", "RUNTIME", "TIMEOUT", "CANCELLED", "PROCESS_EXIT",
           "RENDERER_PROFILE", "RENDERER_ROUTE", "RENDERER_SPEAKER", "INTERNAL"}
 STATES = {"RUNNING", "PASS", "FAIL"}
@@ -54,7 +56,8 @@ PUBLIC_FILES = {"engines.py", "dordiai_discovery.py", "dordiai_process.py",
 COUNTS = ("completed_cases", "observed_chunks", "installed_python_files", "runtime_files",
           "selected_profiles", "minimum_frames", "maximum_frames", "worker_processes")
 FLAGS = ("installed_identity", "registered_profile_reopened", "complete_runtime_identity",
-         "cancellation_after_pcm", "cancelled_output_absent", "recovery", "owned_processes_settled")
+         "cancellation_after_pcm", "cancelled_output_absent", "recovery", "owned_processes_settled",
+         "outbound_negative_control")
 TEXT = {
     "uk": "Цей локальний тест зберігає вибраний голос. Книжка залишається доступною для читання.",
     "en": "This local reading test preserves the selected voice. The book remains ready to read.",
@@ -144,11 +147,14 @@ def validate_public_result(value):
                         and row["file"] in PUBLIC_FILES and type(row["line"]) is int
                         and 0 < row["line"] < 100000)
         else:
-            require(value[key] == expected)
+            require(type(value[key]) is type(expected) and value[key] == expected)
     if value["status"] == "PASS":
         require(value["phase"] == "complete" and value["error"] == "NONE"
                 and value["completed_cases"] == 10 and value["selected_profiles"] == 3
-                and value["observed_chunks"] >= 11 and all(value[key] for key in FLAGS))
+                and value["observed_chunks"] >= 11 and all(value[key] for key in FLAGS)
+                and value["installed_python_files"] > 0 and value["runtime_files"] > 0
+                and value["worker_processes"] >= 11
+                and 2400 <= value["minimum_frames"] <= value["maximum_frames"] <= 24000 * 120)
     return value
 
 
@@ -379,6 +385,43 @@ def pcm_measure(path):
     return frames
 
 
+
+def host_image():
+    require(sys.platform == "win32")
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetModuleFileNameW(None, buffer, len(buffer))
+    require(0 < length < len(buffer))
+    return Path(buffer.value).resolve(strict=True)
+
+
+def network_control(image):
+    candidates = sorted({row[4][0] for row in socket.getaddrinfo(
+        "api.github.com", 443, family=socket.AF_INET, type=socket.SOCK_STREAM)
+        if ipaddress.ip_address(row[4][0]).is_global})
+    require(bool(candidates))
+    address = candidates[0]
+    with socket.create_connection((address, 443), timeout=5):
+        pass
+    return dict(hostname="api.github.com", address=address, port=443,
+                baseline_connected=True, host_image=str(image))
+
+
+def negative_egress(control, image):
+    require(type(control) is dict and set(control) == {
+        "hostname", "address", "port", "baseline_connected", "host_image"})
+    require(control["hostname"] == "api.github.com" and control["port"] == 443
+            and type(control["port"]) is int and control["baseline_connected"] is True
+            and type(control["address"]) is str and ipaddress.ip_address(control["address"]).is_global
+            and Path(control["host_image"]).samefile(image))
+    try:
+        connection = socket.create_connection((control["address"], 443), timeout=5)
+    except OSError:
+        return
+    else:
+        connection.close()
+        raise RuntimeError("The actual application image still has outbound connectivity.")
+
+
 def native_processes_absent(work):
     # Return only a count. The queried process paths never enter the public log.
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -416,6 +459,9 @@ def qualify(owner, product, work):
         phase(work, result, "installed_identity")
         count = installed_identity(product, application)
         result.update(installed_python_files=count, installed_identity=True)
+        phase(work, result, "network_control")
+        negative_egress(read_json(work / "network-control.json"), host_image())
+        result["outbound_negative_control"] = True
         from carr_library.application import LibraryApp
         from carr_library.audio import engines
         from carr_library.audio.capture_process import stop_owned_process
@@ -543,10 +589,11 @@ def firewall_inputs(work):
     require(sys.platform == "win32")
     application = work / "Application"
     require(Path(sys.executable).samefile(application / ".venv/Scripts/python.exe"))
-    buffer = ctypes.create_unicode_buffer(32768)
-    length = ctypes.windll.kernel32.GetModuleFileNameW(None, buffer, len(buffer))
-    require(0 < length < len(buffer))
-    programs = [Path(sys.executable), Path(buffer.value), application / ".venv/Scripts/pythonw.exe"]
+    image = host_image()
+    result = validate_public_result(read_json(work / "aggregate.json"))
+    phase(work, result, "network_control")
+    write_new(work / "network-control.json", network_control(image))
+    programs = [Path(sys.executable), image, application / ".venv/Scripts/pythonw.exe"]
     private = work / "private-runtime"
     programs.extend(private.rglob("*.exe"))
     programs.append(Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe")
@@ -560,6 +607,15 @@ def summarize(work):
         result = validate_public_result(read_json(work / "aggregate.json"))
         if result["status"] == "RUNNING":
             result.update(status="FAIL", error="PROCESS_EXIT")
+        elif result["status"] == "PASS":
+            try:
+                step = read_json(work / "native-step-exit.json")
+                settled = (type(step) is dict and set(step) == {"exit_code"}
+                           and type(step["exit_code"]) is int and step["exit_code"] == 0)
+            except BaseException:
+                settled = False
+            if not settled:
+                result.update(status="FAIL", error="PROCESS_EXIT")
     except BaseException:
         workflow = os.environ.get("GITHUB_SHA", "")
         if not valid_commit(workflow):

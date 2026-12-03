@@ -31,7 +31,9 @@ The new gate requires:
   output, native family settlement, and a subsequent real recovery synthesis.
 - Native Windows egress blocks over the actual interpreter image, environment
   launchers, every executable from the pinned runtime, and the bounded local
-  PowerShell process observer. Rules and prior profile states are restored.
+  PowerShell process observer. A real TCP connection from that exact host image to a global numeric address
+  of api.github.com is required before the rule, and the same connection must
+  fail after the rule. Rules and prior profile states are restored.
 
 Successful output is ten completed synthesis operations plus one interrupted
 operation, measured nonzero mono PCM at24kHz, and the independently retained
@@ -42,10 +44,11 @@ RESONANCE_ADAPTER_SUMMARY passes to the public job log. Its exact schema
 refuses extra keys, arbitrary strings, private filenames, catalogue entries,
 audio and raw exception messages. Public source filenames/line numbers may
 identify a failing adapter frame. There is no artifact-upload or release-write
-step. Cleanup waits for owned native process settlement before deleting the
+step. A PASS summary additionally requires the native step to return zero after
+firewall cleanup, and positive native/source/frame counts. Cleanup waits for owned native process settlement before deleting the
 temporary input and audio.
 
-Source contracts are authored alongside the gate. At authoring time they and
+Fifteen source contracts are authored alongside the gate. At authoring time they and
 the native gate are NOT_RUN because the local executor is unavailable.
 The branch-limited workflow must execute them before input acquisition.
 

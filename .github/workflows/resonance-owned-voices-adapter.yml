@@ -154,6 +154,7 @@ jobs:
               catch { $code = 1 }
             }
           }
+          @{exit_code=$code} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:ADAPTER_WORK 'native-step-exit.json')
           exit $code
 
       - name: Emit only the strict aggregate summary

@@ -107,7 +107,8 @@ class SourceContracts(unittest.TestCase):
     def test_pass_requires_all_actual_milestones(self):
         value = q.initial_result("a" * 40)
         value.update(status="PASS", phase="complete", completed_cases=10,
-                     selected_profiles=3, observed_chunks=11)
+                     selected_profiles=3, observed_chunks=11, installed_python_files=1,
+                     runtime_files=1, worker_processes=11, minimum_frames=2400, maximum_frames=2400)
         with self.assertRaises(ValueError):
             q.validate_public_result(value)
         value.update({name: True for name in q.FLAGS})
@@ -165,6 +166,42 @@ class SourceContracts(unittest.TestCase):
                 self.assertEqual(q.summarize(work), 1)
             value = json.loads(captured.getvalue().split(" ", 1)[1])
             self.assertEqual((value["status"], value["error"]), ("FAIL", "PROCESS_EXIT"))
+
+
+    def test_negative_network_control_refuses_a_successful_connect(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            image = Path(temporary) / "host.exe"
+            image.write_bytes(b"source contract marker; never executed")
+            control = dict(hostname="api.github.com", address="1.1.1.1", port=443,
+                           baseline_connected=True, host_image=str(image))
+            with patch.object(q.socket, "create_connection") as connect:
+                with self.assertRaisesRegex(RuntimeError, "outbound connectivity"):
+                    q.negative_egress(control, image)
+                connect.return_value.close.assert_called_once()
+            with patch.object(q.socket, "create_connection", side_effect=TimeoutError):
+                q.negative_egress(control, image)
+            control["address"] = "127.0.0.1"
+            with patch.object(q.socket, "create_connection") as connect:
+                with self.assertRaises(ValueError):
+                    q.negative_egress(control, image)
+                connect.assert_not_called()
+
+    def test_cleanup_exit_failure_cannot_leave_a_pass_summary(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            result = q.initial_result("a" * 40)
+            result.update(status="PASS", phase="complete", completed_cases=10,
+                          selected_profiles=3, observed_chunks=11, installed_python_files=1,
+                          runtime_files=1, worker_processes=11, minimum_frames=2400, maximum_frames=2400)
+            result.update({name: True for name in q.FLAGS})
+            q.write_new(work / "aggregate.json", result)
+            q.write_new(work / "native-step-exit.json", {"exit_code": 1})
+            captured = io.StringIO()
+            with patch.object(sys, "stdout", captured):
+                self.assertEqual(q.summarize(work), 1)
+            value = json.loads(captured.getvalue().split(" ", 1)[1])
+            self.assertEqual(value["status"], "FAIL")
+            self.assertEqual(value["completed_cases"], 10)
 
 
 if __name__ == "__main__":
