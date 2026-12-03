@@ -18,6 +18,7 @@ on:
       - carr-library/scripts/qualify_musicgen_owner_kit.ps1
       - carr-library/scripts/materialize_musicgen_owner_kit.py
       - carr-library/scripts/publish_owner_draft.py
+      - carr-library/src/**
   workflow_dispatch:
     inputs:
       accept_personal_noncommercial:
