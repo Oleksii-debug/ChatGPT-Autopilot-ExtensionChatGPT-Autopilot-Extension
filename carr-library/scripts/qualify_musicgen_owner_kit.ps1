@@ -31,7 +31,7 @@ $ffmpeg = Join-Path $audio 'runtime/ffmpeg.exe'
 $consumer = Join-Path $QualificationRoot 'carr-library/scripts/qualify_musicgen_owner_kit.py'
 $prepareCore = Join-Path $QualificationRoot 'carr-library/scripts/prepare_owner_engine_core.ps1'
 $coreState = Get-Content -LiteralPath (Join-Path $CoreEvidence 'core-state.json') -Raw | ConvertFrom-Json
-if ($coreState.status -ne 'READY' -or $coreState.application_commit -ne '47616c6d0940060fe7286db22a475fbfc279778b' -or [System.IO.Path]::GetFullPath($coreState.bundle) -cne [System.IO.Path]::GetFullPath($bundle)) { throw 'The current CORE preparation is not ready.' }
+if ($coreState.status -ne 'READY' -or $coreState.application_commit -ne '52d8e377992ac68c86cf598cdc3f69d15e66c726' -or [System.IO.Path]::GetFullPath($coreState.bundle) -cne [System.IO.Path]::GetFullPath($bundle)) { throw 'The current CORE preparation is not ready.' }
 $checkTools = @'
 import pathlib, shutil, subprocess, sys
 root, kit = (pathlib.Path(value).resolve(strict=True) for value in sys.argv[1:3])

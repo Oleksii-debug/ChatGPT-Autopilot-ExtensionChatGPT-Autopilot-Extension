@@ -1,8 +1,8 @@
-name: Resonance private Windows MusicGen owner kit
-run-name: Private owner MusicGen kit and current CORE consumer / ${{ github.sha }}
+name: Resonance current Windows MusicGen owner kit reuse
+run-name: Retained private MusicGen kit / installed52d8 / ${{ github.sha }}
 on:
   push:
-    branches: [resonance/musicgen-owner-kit-20261203-764ac38]
+    branches: [resonance/musicgen-owner-requalify-52d8-20261203-764ac38]
     paths:
       - .github/workflows/resonance-musicgen-windows.yml
       - carr-library/scripts/musicgen_windows_qualification.py
@@ -18,6 +18,12 @@ on:
       - carr-library/scripts/qualify_musicgen_owner_kit.ps1
       - carr-library/scripts/materialize_musicgen_owner_kit.py
       - carr-library/scripts/publish_owner_draft.py
+      - carr-library/scripts/materialize_owner_engine_input.py
+      - carr-library/tests/packaging/test_owner_engine_inputs.py
+      - carr-library/tests/packaging/test_musicgen_retained_materializer.py
+      - carr-library/tests/packaging/test_owner_draft_delivery.py
+      - carr-library/packaging/owner-engine-inputs/piper.json
+      - carr-library/packaging/owner-engine-inputs/musicgen.json
       - carr-library/src/**
   workflow_dispatch:
     inputs:
@@ -37,10 +43,9 @@ jobs:
       contents: write
     if: ${{ github.event_name == 'push' || inputs.accept_personal_noncommercial == true }}
     runs-on: windows-2022
-    # Retain the existing75min preparation/inference allowance, then bounded
-    # kit/core/setup/consumer/private-handoff stages. Inner600s workers and
-    # the new owned1200s consumer remain unchanged.
-    timeout-minutes: 245
+    # Reuse the exact already delivered code/runtime kit. The original600s
+    # model worker and1200s owned consumer remain unchanged.
+    timeout-minutes: 180
     env:
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -61,18 +66,11 @@ jobs:
           ref: ${{ github.sha }}
           path: qualification
           persist-credentials: false
-      - name: Separate immutable application source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: Oleksii-debug/AudioTacticalFPS
-          ref: 79a7a49197f9400184aceb567b2a54c003c2b473
-          path: application
-          persist-credentials: false
       - name: Separate current CORE application source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Oleksii-debug/AudioTacticalFPS
-          ref: 47616c6d0940060fe7286db22a475fbfc279778b
+          ref: 52d8e377992ac68c86cf598cdc3f69d15e66c726
           path: owner-application
           persist-credentials: false
       - name: Native x64 CPython3.11.9
@@ -98,7 +96,9 @@ jobs:
           assert sys.version_info[:3] == (3, 11, 9)
           for name in ('packaging/build_musicgen_owner_kit.py', 'packaging/setup_musicgen.py',
                        'scripts/qualify_musicgen_owner_kit.py', 'scripts/materialize_musicgen_owner_kit.py',
-                       'tests/packaging/test_musicgen_owner_setup.py', 'scripts/publish_owner_draft.py'):
+                       'tests/packaging/test_musicgen_owner_setup.py', 'scripts/publish_owner_draft.py',
+                       'scripts/materialize_owner_engine_input.py', 'tests/packaging/test_owner_engine_inputs.py',
+                       'tests/packaging/test_owner_draft_delivery.py', 'tests/packaging/test_musicgen_retained_materializer.py'):
               raw = (root / name).read_bytes()
               ast.parse(raw, filename=name, feature_version=(3, 11))
               compile(raw, name, 'exec', dont_inherit=True)
@@ -117,247 +117,51 @@ jobs:
           embedded = textwrap.dedent(workflow.split(marker, 1)[1].split("\n          '@", 1)[0])
           ast.parse(embedded, filename='owner-handoff-bind', feature_version=(3, 11))
           compile(embedded, 'owner-handoff-bind', 'exec', dont_inherit=True)
-          print('PASS: six Python files and three embedded blocks compile for CPython3.11')
+          print('PASS: ten Python files and three embedded blocks compile for CPython3.11')
           '@
           $compile | & python -I -B -X utf8 - $project
           if ($LASTEXITCODE -ne 0) { throw 'Owner Python syntax failed.' }
-          Push-Location -LiteralPath $project
-          try {
-            & python -I -B -X utf8 -m unittest discover -s tests/packaging -p test_musicgen_owner_setup.py -v
-            if ($LASTEXITCODE -ne 0) { throw 'The complete setup contracts failed.' }
-          } finally { Pop-Location }
-      - name: Reuse the exact native PyAV acquisition and isolated build preparation
-        shell: pwsh
-        run: |
-          python -I -B "$env:GITHUB_WORKSPACE/qualification/carr-library/scripts/qualify_pyav11_windows.py" prepare --work "$env:RUNNER_TEMP/resonance-musicgen-pyav"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build and repair exact PyAV11 with the reviewed SDK
-        shell: cmd
-        run: |
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
-          if errorlevel 1 exit /b %errorlevel%
-          python -I -B "%GITHUB_WORKSPACE%\qualification\carr-library\scripts\qualify_pyav11_windows.py" build --work "%RUNNER_TEMP%\resonance-musicgen-pyav"
-          if errorlevel 1 exit /b %errorlevel%
-      - name: Require real clean-runtime PyAV import and exact PCM/FLAC decoding
-        shell: pwsh
-        run: |
-          python -I -B "$env:GITHUB_WORKSPACE/qualification/carr-library/scripts/qualify_pyav11_windows.py" qualify --work "$env:RUNNER_TEMP/resonance-musicgen-pyav"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Acquire only pinned dependencies and build the current installed controller
-        shell: pwsh
-        run: |
-          python -I -B -X utf8 "$env:GITHUB_WORKSPACE/qualification/carr-library/scripts/musicgen_windows_qualification.py" prepare --work "$env:RUNNER_TEMP/resonance-musicgen-windows" --pyav-work "$env:RUNNER_TEMP/resonance-musicgen-pyav" --source-root "$env:GITHUB_WORKSPACE/application/carr-library" --accept-personal-noncommercial
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build exact source-only dependencies and complete the isolated physical runtime
-        shell: cmd
-        run: |
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
-          if errorlevel 1 exit /b %errorlevel%
-          "%RUNNER_TEMP%\resonance-musicgen-pyav\build-env\Scripts\python.exe" -I -B -X utf8 "%GITHUB_WORKSPACE%\qualification\carr-library\scripts\musicgen_windows_qualification.py" build-runtime --work "%RUNNER_TEMP%\resonance-musicgen-windows" --pyav-work "%RUNNER_TEMP%\resonance-musicgen-pyav" --source-root "%GITHUB_WORKSPACE%\application\carr-library" --accept-personal-noncommercial
-          if errorlevel 1 exit /b %errorlevel%
-      - name: Require stock offline imports and actual CPU Torch attention before acquiring weights
-        timeout-minutes: 15
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $work = Join-Path $env:RUNNER_TEMP 'resonance-musicgen-windows'
-          $pyav = Join-Path $env:RUNNER_TEMP 'resonance-musicgen-pyav'
-          $env:PATH = (Join-Path $pyav 'sdk/bin') + [IO.Path]::PathSeparator + $env:PATH
-          $controller = Join-Path $work 'controller/Scripts/python.exe'
-          $basePython = (& $controller -I -B -c 'import sys; print(sys._base_executable)').Trim()
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $programs = @(
-            $controller,
-            $basePython,
-            (Join-Path $work 'model/runtime/python.exe'),
-            (Join-Path $work 'model/runtime/pythonw.exe'),
-            (Join-Path $pyav 'sdk/bin/ffmpeg.exe')
-          ) | ForEach-Object { (Resolve-Path -LiteralPath $_).Path } | Sort-Object -Unique
-          $directions = @('Inbound', 'Outbound')
-          $ownedNames = [System.Collections.Generic.List[string]]::new()
-          $prefix = 'Resonance-MusicGen-' + [guid]::NewGuid().ToString('N')
-          $profilesBefore = @(Get-NetFirewallProfile -ErrorAction Stop | Select-Object Name, Enabled)
-          try {
-            Set-NetFirewallProfile -Profile Domain, Private, Public -Enabled True -ErrorAction Stop
-            $number = 0
-            foreach ($program in $programs) {
-              foreach ($direction in $directions) {
-                $name = "$prefix-$number-$direction"
-                $ownedNames.Add($name)
-                New-NetFirewallRule -Name $name -DisplayName $name -Direction $direction -Action Block -Enabled True -Profile Any -Program $program | Out-Null
-                $rule = Get-NetFirewallRule -Name $name
-                $filter = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $rule
-                if ($rule.Enabled.ToString() -ne 'True' -or $rule.Action.ToString() -ne 'Block' -or $rule.Direction.ToString() -ne $direction -or $filter.Program -ne $program) {
-                  throw 'The exact native executable firewall rule was not applied.'
-                }
-              }
-              $number++
-            }
-            $profiles = @(Get-NetFirewallProfile -ErrorAction Stop)
-            if (@($profiles | Where-Object { $_.Enabled -ne 'True' }).Count -ne 0) {
-              throw 'Offline qualification requires enabled Windows Firewall profiles.'
-            }
-            $active = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name @($ownedNames) -ErrorAction Stop)
-            if ($active.Count -ne $programs.Count * 2 -or @($active | Where-Object { $_.Enabled -ne 'True' -or $_.Action -ne 'Block' }).Count -ne 0) {
-              throw 'The exact native execution rules are not active.'
-            }
-            foreach ($direction in $directions) {
-              $filters = @($active | Where-Object { $_.Direction.ToString() -eq $direction } | Get-NetFirewallApplicationFilter -ErrorAction Stop | Select-Object -ExpandProperty Program | ForEach-Object { [IO.Path]::GetFullPath($_) })
-              if (@(Compare-Object ($programs | Sort-Object) ($filters | Sort-Object)).Count -ne 0) {
-                throw 'Active offline rules do not cover the exact intended native programs.'
-              }
-            }
-            $firewall = Join-Path $work 'evidence/audit-firewall.json'
-            @{
-              status = 'APPLIED'
-              programs = @($programs)
-              directions = @($directions)
-              profiles_enabled = @($profiles.Name)
-              active_rule_count = $active.Count
-              rule_names = @($ownedNames)
-              source_commit = $env:GITHUB_SHA
-            } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $firewall -Encoding utf8
-            $probe = @'
-          import json, socket, sys
-          try:
-              connection = socket.create_connection(('huggingface.co', 443), timeout=3)
-          except OSError as error:
-              print(json.dumps({'outbound_connection': 'REFUSED_OR_TIMED_OUT', 'exception': type(error).__name__}))
-          else:
-              connection.close()
-              raise SystemExit('The qualified Python executable still has outbound access')
+          $boundaries = @'
+          import importlib.util, pathlib, sys, unittest
+          root = pathlib.Path(sys.argv[1])
+          for filename, expected in (('test_musicgen_owner_setup.py', 16),
+                                     ('test_musicgen_retained_materializer.py', 12),
+                                     ('test_owner_engine_inputs.py', 10), ('test_owner_draft_delivery.py', 13)):
+              path = root / 'tests/packaging' / filename
+              spec = importlib.util.spec_from_file_location(path.stem, path)
+              module = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(module)
+              suite = unittest.defaultTestLoader.loadTestsFromModule(module)
+              assert suite.countTestCases() == expected
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              assert result.testsRun == expected and result.wasSuccessful() and not result.skipped
           '@
-            foreach ($python in @($controller, $basePython, (Join-Path $work 'model/runtime/python.exe'))) {
-              & $python -I -B -c $probe
-              if ($LASTEXITCODE -ne 0) { throw 'The offline Python connection probe failed.' }
-            }
-            & $controller -I -B -X utf8 "$env:GITHUB_WORKSPACE/qualification/carr-library/scripts/musicgen_windows_qualification.py" audit --work $work --pyav-work $pyav --source-root "$env:GITHUB_WORKSPACE/application/carr-library" --firewall-report $firewall --accept-personal-noncommercial
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          finally {
-            foreach ($name in $ownedNames) {
-              Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-            }
-            foreach ($profile in $profilesBefore) {
-              Set-NetFirewallProfile -Profile $profile.Name -Enabled $profile.Enabled -ErrorAction Stop
-            }
-          }
-      - name: Acquire the same six approved local assets and seal the complete manifest
+          $boundaries | & python -I -B -X utf8 - $project
+          if ($LASTEXITCODE -ne 0) { throw 'All private input and delivery boundaries are required.' }
+      - name: Read the exact existing private runtime kit and original qualification
+        timeout-minutes: 17
         shell: pwsh
-        run: |
-          & "$env:RUNNER_TEMP/resonance-musicgen-windows/controller/Scripts/python.exe" -I -B -X utf8 "$env:GITHUB_WORKSPACE/qualification/carr-library/scripts/musicgen_windows_qualification.py" assets --work "$env:RUNNER_TEMP/resonance-musicgen-windows" --pyav-work "$env:RUNNER_TEMP/resonance-musicgen-pyav" --source-root "$env:GITHUB_WORKSPACE/application/carr-library" --accept-personal-noncommercial
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Render and measure the actual two-second neural output through current installed bytes
-        timeout-minutes: 15
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $work = Join-Path $env:RUNNER_TEMP 'resonance-musicgen-windows'
-          $pyav = Join-Path $env:RUNNER_TEMP 'resonance-musicgen-pyav'
-          $env:PATH = (Join-Path $pyav 'sdk/bin') + [IO.Path]::PathSeparator + $env:PATH
-          $controller = Join-Path $work 'controller/Scripts/python.exe'
-          $basePython = (& $controller -I -B -c 'import sys; print(sys._base_executable)').Trim()
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $programs = @(
-            $controller,
-            $basePython,
-            (Join-Path $work 'model/runtime/python.exe'),
-            (Join-Path $work 'model/runtime/pythonw.exe'),
-            (Join-Path $pyav 'sdk/bin/ffmpeg.exe')
-          ) | ForEach-Object { (Resolve-Path -LiteralPath $_).Path } | Sort-Object -Unique
-          $directions = @('Inbound', 'Outbound')
-          $ownedNames = [System.Collections.Generic.List[string]]::new()
-          $prefix = 'Resonance-MusicGen-' + [guid]::NewGuid().ToString('N')
-          $profilesBefore = @(Get-NetFirewallProfile -ErrorAction Stop | Select-Object Name, Enabled)
-          try {
-            Set-NetFirewallProfile -Profile Domain, Private, Public -Enabled True -ErrorAction Stop
-            $number = 0
-            foreach ($program in $programs) {
-              foreach ($direction in $directions) {
-                $name = "$prefix-$number-$direction"
-                $ownedNames.Add($name)
-                New-NetFirewallRule -Name $name -DisplayName $name -Direction $direction -Action Block -Enabled True -Profile Any -Program $program | Out-Null
-                $rule = Get-NetFirewallRule -Name $name
-                $filter = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $rule
-                if ($rule.Enabled.ToString() -ne 'True' -or $rule.Action.ToString() -ne 'Block' -or $rule.Direction.ToString() -ne $direction -or $filter.Program -ne $program) {
-                  throw 'The exact native executable firewall rule was not applied.'
-                }
-              }
-              $number++
-            }
-            $profiles = @(Get-NetFirewallProfile -ErrorAction Stop)
-            if (@($profiles | Where-Object { $_.Enabled -ne 'True' }).Count -ne 0) {
-              throw 'Offline qualification requires enabled Windows Firewall profiles.'
-            }
-            $active = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name @($ownedNames) -ErrorAction Stop)
-            if ($active.Count -ne $programs.Count * 2 -or @($active | Where-Object { $_.Enabled -ne 'True' -or $_.Action -ne 'Block' }).Count -ne 0) {
-              throw 'The exact native execution rules are not active.'
-            }
-            foreach ($direction in $directions) {
-              $filters = @($active | Where-Object { $_.Direction.ToString() -eq $direction } | Get-NetFirewallApplicationFilter -ErrorAction Stop | Select-Object -ExpandProperty Program | ForEach-Object { [IO.Path]::GetFullPath($_) })
-              if (@(Compare-Object ($programs | Sort-Object) ($filters | Sort-Object)).Count -ne 0) {
-                throw 'Active offline rules do not cover the exact intended native programs.'
-              }
-            }
-            $firewall = Join-Path $work 'evidence/render-firewall.json'
-            @{
-              status = 'APPLIED'
-              programs = @($programs)
-              directions = @($directions)
-              profiles_enabled = @($profiles.Name)
-              active_rule_count = $active.Count
-              rule_names = @($ownedNames)
-              source_commit = $env:GITHUB_SHA
-            } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $firewall -Encoding utf8
-            $probe = @'
-          import json, socket, sys
-          try:
-              connection = socket.create_connection(('huggingface.co', 443), timeout=3)
-          except OSError as error:
-              print(json.dumps({'outbound_connection': 'REFUSED_OR_TIMED_OUT', 'exception': type(error).__name__}))
-          else:
-              connection.close()
-              raise SystemExit('The qualified Python executable still has outbound access')
-          '@
-            foreach ($python in @($controller, $basePython, (Join-Path $work 'model/runtime/python.exe'))) {
-              & $python -I -B -c $probe
-              if ($LASTEXITCODE -ne 0) { throw 'The offline Python connection probe failed.' }
-            }
-            & $controller -I -B -X utf8 "$env:GITHUB_WORKSPACE/qualification/carr-library/scripts/musicgen_windows_qualification.py" render --work $work --pyav-work $pyav --source-root "$env:GITHUB_WORKSPACE/application/carr-library" --firewall-report $firewall --accept-personal-noncommercial
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          finally {
-            foreach ($name in $ownedNames) {
-              Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-            }
-            foreach ($profile in $profilesBefore) {
-              Set-NetFirewallProfile -Profile $profile.Name -Enabled $profile.Enabled -ErrorAction Stop
-            }
-          }
-      - name: Build the complete private owner runtime kit from this actual passing model route
-        timeout-minutes: 35
-        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:RUNNER_TEMP 'resonance-musicgen-owner'
           $handoff = Join-Path $env:RUNNER_TEMP 'resonance-musicgen-owner-handoff'
           $evidence = Join-Path $env:RUNNER_TEMP 'resonance-musicgen-owner-evidence'
           New-Item -ItemType Directory -Path $root, $handoff, $evidence | Out-Null
-          $source = Join-Path $env:GITHUB_WORKSPACE 'qualification/carr-library'
-          python -I -B -X utf8 (Join-Path $source 'packaging/build_musicgen_owner_kit.py') --work "$env:RUNNER_TEMP/resonance-musicgen-windows" --pyav-work "$env:RUNNER_TEMP/resonance-musicgen-pyav" --qualification-source $source --output (Join-Path $root 'built-kit') --archive (Join-Path $handoff 'Resonance_MusicGen_Windows_Owner_Kit_47616c6.zip') --receipt (Join-Path $evidence 'kit-build.json')
-          if ($LASTEXITCODE -ne 0) { throw 'The complete owner runtime kit did not build.' }
-      - name: Independently extract and verify the exact retained delivery ZIP
+          $qualification = Join-Path $env:GITHUB_WORKSPACE 'qualification'
+          & python -I -B -X utf8 (Join-Path $qualification 'carr-library/scripts/materialize_owner_engine_input.py') --engine musicgen --qualification-root $qualification --qualification-commit $env:GITHUB_SHA --output (Join-Path $root 'inputs') --receipt (Join-Path $evidence 'private-inputs.json')
+          if ($LASTEXITCODE -ne 0) { throw 'The retained private MusicGen input identity or visibility failed.' }
+      - name: Independently extract and verify the exact retained private runtime kit
         timeout-minutes: 12
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:RUNNER_TEMP 'resonance-musicgen-owner'
           $evidence = Join-Path $env:RUNNER_TEMP 'resonance-musicgen-owner-evidence'
-          $record = Get-Content -LiteralPath (Join-Path $evidence 'kit-build.json') -Raw | ConvertFrom-Json
-          if ($record.status -ne 'CODE_RUNTIME_KIT_PREPARED' -or $record.archive.all_member_bytes_rechecked -ne $true) { throw 'No accepted kit archive is available.' }
           $source = Join-Path $env:GITHUB_WORKSPACE 'qualification/carr-library'
-          python -I -B -X utf8 (Join-Path $source 'scripts/materialize_musicgen_owner_kit.py') --qualification-source $source --qualification-commit $env:GITHUB_SHA --source-kit (Join-Path $root 'built-kit') --archive $record.archive.path --archive-sha256 $record.archive.sha256 --output (Join-Path $root 'extracted-kit') --receipt (Join-Path $evidence 'kit-extracted.json')
-          if ($LASTEXITCODE -ne 0) { throw 'The retained ZIP did not independently reconstruct the exact owner kit.' }
+          & python -I -B -X utf8 (Join-Path $source 'scripts/materialize_musicgen_owner_kit.py') --qualification-source $source --qualification-commit $env:GITHUB_SHA --retained-owner-kit --archive (Join-Path $root 'inputs/Resonance_MusicGen_Windows_Owner_Kit_47616c6.zip') --archive-sha256 a4b9f2c72dd4b36eddfb8209ec171941215129ca60978dc35ef644f2faabe4cb --output (Join-Path $root 'extracted-kit') --receipt (Join-Path $evidence 'kit-extracted.json')
+          if ($LASTEXITCODE -ne 0) { throw 'The retained archive did not reconstruct its exact sealed owner kit.' }
       - name: Prepare and install current sealed CORE18 with its own native supplement
         timeout-minutes: 30
         shell: pwsh
@@ -382,11 +186,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $bind = @'
-          import hashlib, json, pathlib, sys
+          import hashlib, json, pathlib, shutil, sys
           root, evidence, handoff = (pathlib.Path(p).resolve(strict=True) for p in sys.argv[1:4])
           source = pathlib.Path(sys.argv[4]).resolve(strict=True)
-          commit = '47616c6d0940060fe7286db22a475fbfc279778b'
-          tree = '9ad575d2cc2aacbd1bb2fc1aa6091e7b70dd4142'
+          commit = '52d8e377992ac68c86cf598cdc3f69d15e66c726'
+          tree = 'c9abece6d9dd8a49a3280aff2ab9ad623427b492'
+          donor_commit = '47616c6d0940060fe7286db22a475fbfc279778b'
+          donor_qualification = 'a12204f96acc38b921de5713476041a1f0e48c04'
           def read(path):
               raw = path.read_bytes()
               assert 0 < len(raw) <= 8 * 1024 * 1024
@@ -397,7 +203,21 @@ jobs:
           qualification, qualification_sha = read(evidence / 'qualification.json')
           owner, owner_sha = read(evidence / 'consumer/owner.json')
           consumer, consumer_sha = read(evidence / 'consumer/consumer.json')
-          built, built_sha = read(evidence / 'kit-build.json')
+          inputs, inputs_sha = read(evidence / 'private-inputs.json')
+          donor, donor_sha = read(root / 'inputs/Resonance_MusicGen_Owner_Qualification_47616c6.json')
+          assert inputs['status'] == 'PASS' and inputs['engine'] == 'musicgen'
+          assert inputs['repository'] == 'Oleksii-debug/ChatGPT-Autopilot-ExtensionChatGPT-Autopilot-Extension'
+          assert inputs['input_provenance_application'] == donor_commit and inputs['consuming_application'] == commit
+          assert inputs['release']['id'] == 467971439
+          assert inputs['release']['tag'] == 'resonance-owner-47135995224-1-76228060'
+          assert inputs['input_contract_sha256'] == 'd94ac7c98907f86d672882edb1f49c47eac256d80958a9c0ec59d265220b0ac2'
+          assert inputs['anonymous_draft_asset_denial'] == 'PASS'
+          assert inputs['qualification_commit'] == sys.argv[5]
+          assert donor_sha == inputs['inputs']['qualification']['sha256'] == 'aec536da9e5191124a90992441c642d40fb7f87ff53ed17359c2f0ad32fd9958'
+          assert donor['status'] == 'PASS' and donor['application_commit'] == donor_commit
+          assert donor['application_tree'] == '9ad575d2cc2aacbd1bb2fc1aa6091e7b70dd4142'
+          built = donor['kit_build']
+          built_sha = donor['receipt_sha256']['kit_build']
           extracted, extracted_sha = read(evidence / 'kit-extracted.json')
           core_before, core_before_sha = read(evidence / 'core/source-wheel-before.json')
           core_after, core_after_sha = read(evidence / 'core/source-wheel-after.json')
@@ -412,15 +232,23 @@ jobs:
           assert consumer['installed_before'] == consumer['installed_after']
           assert owner['installed_before'] == owner['installed_after'] == consumer['installed_after']
           assert consumer['installed_after']['commit'] == commit and consumer['installed_after']['tree'] == tree
-          assert consumer['installed_after']['installed_python_files'] == 457
-          assert consumer['installed_after']['installed_wheel_members'] == 544
+          assert consumer['installed_after']['installed_python_files'] == 474
+          assert consumer['installed_after']['installed_wheel_members'] == 562
+          assert consumer['installed_after']['wheel_archive_members'] == 563
           assert built['status'] == 'CODE_RUNTIME_KIT_PREPARED' and built['archive']['all_member_bytes_rechecked'] is True
           assert extracted['status'] == 'PASS'
+          original = root / 'inputs/Resonance_MusicGen_Windows_Owner_Kit_47616c6.zip'
+          assert original.stat().st_size == inputs['inputs']['archive']['bytes'] == 760269278
+          expected_archive_sha = 'a4b9f2c72dd4b36eddfb8209ec171941215129ca60978dc35ef644f2faabe4cb'
+          assert digest(original) == inputs['inputs']['archive']['sha256'] == expected_archive_sha
           archive = handoff / 'Resonance_MusicGen_Windows_Owner_Kit_47616c6.zip'
-          assert pathlib.Path(built['archive']['path']).resolve(strict=True) == archive
+          with original.open('rb') as incoming, archive.open('xb') as outgoing:
+              shutil.copyfileobj(incoming, outgoing, 1024 * 1024)
+          assert digest(original) == digest(archive) == expected_archive_sha
           assert archive.stat().st_size == built['archive']['bytes'] == extracted['archive_bytes']
           assert digest(archive) == built['archive']['sha256'] == extracted['archive_sha256']
-          assert built['kit_manifest_sha256'] == extracted['kit_manifest_sha256']
+          assert built['kit_manifest_sha256'] == extracted['kit_manifest_sha256'] == 'b3ba0352cbf80ce1bc5646f0018fd1bd9c43856d6ecee525ca204781b36b8810'
+          assert extracted['files'] == 35087 and extracted['expanded_bytes'] == 2537036258
           assert consumer['kit_before'] == consumer['kit_after']
           assert consumer['kit_before']['manifest_sha256'] == built['kit_manifest_sha256']
           kit = root / 'extracted-kit'
@@ -436,12 +264,15 @@ jobs:
           receipt = {
               'schema': 1, 'status': 'PASS', 'application_commit': commit, 'application_tree': tree,
               'qualification': qualification, 'owner': owner, 'consumer': consumer,
-              'kit_build': built, 'kit_extraction': extracted, 'source_wheel': core_after,
+              'original_kit_build': built, 'kit_extraction': extracted, 'source_wheel': core_after,
+              'donor_qualification_commit': donor_qualification, 'donor_qualification': donor,
+              'donor_qualification_sha256': donor_sha,
+              'private_input_receipt': inputs, 'private_input_receipt_sha256': inputs_sha,
               'receipt_sha256': {'qualification': qualification_sha, 'owner': owner_sha,
                                 'consumer': consumer_sha, 'kit_build': built_sha,
                                 'kit_extraction': extracted_sha, 'source_wheel': core_after_sha},
               'private_owner_delivery': True, 'listening': 'NOT_RUN', 'long_form_generation': 'NOT_RUN'}
-          target = handoff / 'Resonance_MusicGen_Owner_Qualification_47616c6.json'
+          target = handoff / 'Resonance_MusicGen_Owner_Qualification_52d8e37.json'
           with target.open('x', encoding='utf-8') as stream:
               json.dump(receipt, stream, ensure_ascii=False, indent=2, sort_keys=True)
               stream.write('\n')
@@ -457,7 +288,7 @@ jobs:
               stream.write('\n')
           print(json.dumps({'status': 'PASS', 'application_commit': commit, 'files': files}, sort_keys=True))
           '@
-          $bind | & python -I -B -X utf8 - "$env:RUNNER_TEMP/resonance-musicgen-owner" "$env:RUNNER_TEMP/resonance-musicgen-owner-evidence" "$env:RUNNER_TEMP/resonance-musicgen-owner-handoff" "$env:GITHUB_WORKSPACE/qualification/carr-library"
+          $bind | & python -I -B -X utf8 - "$env:RUNNER_TEMP/resonance-musicgen-owner" "$env:RUNNER_TEMP/resonance-musicgen-owner-evidence" "$env:RUNNER_TEMP/resonance-musicgen-owner-handoff" "$env:GITHUB_WORKSPACE/qualification/carr-library" $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { throw 'The exact private owner handoff was not admitted.' }
       - name: Deliver only to an authenticated draft after a fresh anonymous visibility probe
         timeout-minutes: 12
@@ -472,7 +303,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $identity -ne '7abbd74f15771e593894add35c5b6873ea5d23b0') { throw 'The committed draft-only publisher changed.' }
           $actual = (git --no-replace-objects -C $source hash-object $publisher).Trim()
           if ($LASTEXITCODE -ne 0 -or $actual -ne $identity) { throw 'The executed draft-only publisher changed.' }
-          python -I -B -X utf8 $publisher --repository $env:GITHUB_REPOSITORY --application-repository Oleksii-debug/AudioTacticalFPS --application-commit 47616c6d0940060fe7286db22a475fbfc279778b --artifact-dir "$env:RUNNER_TEMP/resonance-musicgen-owner-handoff" --manifest "$env:RUNNER_TEMP/resonance-musicgen-owner-evidence/owner-draft-manifest.json" --receipt "$env:RUNNER_TEMP/resonance-musicgen-owner-evidence/private-draft-receipt.json"
+          python -I -B -X utf8 $publisher --repository $env:GITHUB_REPOSITORY --application-repository Oleksii-debug/AudioTacticalFPS --application-commit 52d8e377992ac68c86cf598cdc3f69d15e66c726 --artifact-dir "$env:RUNNER_TEMP/resonance-musicgen-owner-handoff" --manifest "$env:RUNNER_TEMP/resonance-musicgen-owner-evidence/owner-draft-manifest.json" --receipt "$env:RUNNER_TEMP/resonance-musicgen-owner-evidence/private-draft-receipt.json"
           if ($LASTEXITCODE -ne 0) { throw 'The verified private draft handoff failed; no public publication was attempted.' }
       - name: Retain verification evidence without models, runtimes or generated music
         if: always()
@@ -480,8 +311,6 @@ jobs:
         with:
           name: musicgen-windows-personal-evidence-${{ github.sha }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/resonance-musicgen-pyav/evidence/
-            ${{ runner.temp }}/resonance-musicgen-windows/evidence/
             ${{ runner.temp }}/resonance-musicgen-owner-evidence/**/*.json
             ${{ runner.temp }}/resonance-musicgen-owner-evidence/**/*.txt
             ${{ runner.temp }}/resonance-musicgen-owner-evidence/**/*.log
