@@ -7,7 +7,7 @@ reviewed assets separately; public binary/model redistribution is not asserted.
 from __future__ import annotations
 
 import argparse
-from email.parser import BytesParser
+from email.parser import Parser
 import hashlib
 import importlib.util
 import json
@@ -136,7 +136,9 @@ def metadata_notices(runtime, expected):
     selected = {}
     site = runtime / "Lib/site-packages"
     for path in sorted(site.glob("*.dist-info/METADATA")):
-        metadata = BytesParser().parsebytes(path.read_bytes())
+        # Core metadata is UTF-8 text; byte parsing treats non-ASCII fields
+        # as email Header objects, which cannot be written to the notice JSON.
+        metadata = Parser().parsestr(path.read_bytes().decode("utf-8"))
         name = metadata["Name"].lower().replace("_", "-")
         require(name not in selected and expected.get(name) == metadata["Version"],
                 "Unexpected installed runtime metadata: " + name)

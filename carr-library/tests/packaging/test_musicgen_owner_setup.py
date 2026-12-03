@@ -262,5 +262,69 @@ class OwnerMusicGenSetupTests(unittest.TestCase):
         self.assertFalse(target.with_name(target.name + ".partial").exists())
 
 
+
+class OwnerMusicGenMetadataTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="synthetic-musicgen-notices-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+        specification = importlib.util.spec_from_file_location(
+            "_owner_musicgen_builder_metadata_tests",
+            ROOT / "packaging/build_musicgen_owner_kit.py")
+        self.builder = importlib.util.module_from_spec(specification)
+        specification.loader.exec_module(self.builder)
+
+    def metadata_file(self, runtime, name, value):
+        path = runtime / "Lib/site-packages" / (name + "-1.0.dist-info") / "METADATA"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(value)
+        return path
+
+    def test_utf8_folded_license_and_repeated_license_files_round_trip_without_changing_metadata(self):
+        for index, newline in enumerate(("\n", "\r\n")):
+            with self.subTest(newline=repr(newline)):
+                runtime = self.root / str(index) / "runtime"
+                license_text = "Copyright © 2026 Автор" + newline + "  Licensed — retained verbatim."
+                raw = (newline.join((
+                    "Metadata-Version: 2.4", "Name: Synthetic_Notice", "Version: 1.0",
+                    "License-Expression: BSD-3-Clause", "License: " + license_text,
+                    "License-File: LICENSE.txt", "License-File: ліцензії/NOTICE.txt",
+                    "", "Synthetic package only; never imported.", ""))).encode("utf-8")
+                path = self.metadata_file(runtime, "synthetic_notice", raw)
+                notices = self.builder.metadata_notices(runtime, {"synthetic-notice": "1.0"})
+                destination = self.root / ("notices-" + str(index) + ".json")
+                self.builder.write(destination, notices)
+                actual = json.loads(destination.read_bytes())
+                self.assertEqual(actual, {"synthetic-notice": {
+                    "version": "1.0", "license_expression": "BSD-3-Clause",
+                    "license": license_text,
+                    "metadata_path": "runtime/Lib/site-packages/synthetic_notice-1.0.dist-info/METADATA",
+                    "metadata_sha256": hashlib.sha256(raw).hexdigest(),
+                    "declared_license_files": ["LICENSE.txt", "ліцензії/NOTICE.txt"],
+                }})
+                self.assertEqual(path.read_bytes(), raw)
+
+    def test_absent_optional_notices_remain_null_and_wrong_version_still_fails(self):
+        runtime = self.root / "runtime"
+        raw = b"Metadata-Version: 2.1\nName: plain\nVersion: 1.0\n\n"
+        path = self.metadata_file(runtime, "plain", raw)
+        notices = self.builder.metadata_notices(runtime, {"plain": "1.0"})
+        self.assertIsNone(notices["plain"]["license_expression"])
+        self.assertIsNone(notices["plain"]["license"])
+        self.assertEqual(notices["plain"]["declared_license_files"], [])
+        json.dumps(notices)
+        with self.assertRaisesRegex(ValueError, "Unexpected installed runtime metadata"):
+            self.builder.metadata_notices(runtime, {"plain": "2.0"})
+        self.assertEqual(path.read_bytes(), raw)
+
+    def test_invalid_utf8_metadata_fails_without_replacing_the_original_notice(self):
+        runtime = self.root / "runtime"
+        raw = b"Metadata-Version: 2.1\nName: invalid\nVersion: 1.0\nLicense: \xff\n\n"
+        path = self.metadata_file(runtime, "invalid", raw)
+        with self.assertRaises(UnicodeDecodeError):
+            self.builder.metadata_notices(runtime, {"invalid": "1.0"})
+        self.assertEqual(path.read_bytes(), raw)
+
+
 if __name__ == "__main__":
     unittest.main()
